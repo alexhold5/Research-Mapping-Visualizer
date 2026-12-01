@@ -32,6 +32,7 @@ export async function loadPoints(): Promise<PointData> {
     cluster: column('cluster') as Int16Array,
     year: column('year') as Uint16Array,
     field: column('field') as Uint8Array,
+    category: column('category') as Uint8Array,
     bytes: buffer.byteLength,
     loadMs: performance.now() - started,
   };

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { stripPrefix } from './util';
+import { AxisIndicator } from './AxisIndicator';
+import { CategoryTree } from './CategoryTree';
 import { loadPoints } from './data';
 import { PaperPanel } from './PaperPanel';
 import { CITER_COLOR, REF_COLOR, createPointEngine } from './pointEngine';
@@ -63,6 +65,8 @@ function PointScene({ data }: { data: PointData }) {
       {engine && (
         <>
           <PointHud engine={engine} firstFrameMs={firstFrameMs} />
+          <CategoryTree engine={engine} />
+          <AxisIndicator engine={engine} />
           <PaperPanel engine={engine} />
           <HoverTip engine={engine} />
         </>
@@ -88,8 +92,8 @@ function PointHud({ engine, firstFrameMs }: { engine: PointEngine; firstFrameMs:
         {engine.colorByField
           ? `arXiv field (${meta.clusters.length.toLocaleString()} clusters is too many to colour apart — hover for the cluster)`
           : 'cluster'}
-        , grey haze = unclustered (noise). Bigger dots are more influential. Scroll to zoom, drag to pan, click a
-        dot to select it.
+        , grey haze = unclustered (noise). Bigger dots are more influential. Scroll to zoom,{' '}
+        {engine.timeAxis ? 'drag to spin the map on its axis' : 'drag to pan'}, click a dot to select it.
       </p>
       <p className="hint">
         Drawing <b>{engine.drawn.toLocaleString()}</b> of {meta.count.toLocaleString()} dots (
@@ -109,7 +113,7 @@ function PointHud({ engine, firstFrameMs }: { engine: PointEngine; firstFrameMs:
         />
         <span>
           Time axis — lift papers by publication year ({meta.yearMin}–{meta.yearMax})
-          {engine.timeAxis && <>; <b>right-drag to tilt</b></>}
+          {engine.timeAxis && <>; <b>drag to spin</b></>}
         </span>
       </label>
       <p className="hint">

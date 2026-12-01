@@ -1,6 +1,7 @@
 import {
   BufferAttribute, BufferGeometry, Color, LineSegments, Mesh, MeshBasicMaterial,
-  Matrix4, OrthographicCamera, Points, RingGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer,
+  Matrix4, MOUSE, OrthographicCamera, Points, RingGeometry, Scene, ShaderMaterial, Vector3,
+  WebGLRenderer,
 } from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { FIELD_COLORS, OTHER_COLOR } from './util';
@@ -75,6 +76,7 @@ const Z_ANIM_MS = 600;
 const VERTEX = /* glsl */ `
   attribute vec4 aColor;
   attribute float aSize;
+  attribute float aShown;
   uniform float uPx;
   uniform float uDpr;
   uniform float uFade;
@@ -82,6 +84,13 @@ const VERTEX = /* glsl */ `
   varying vec4 vColor;
   varying float vSize;
   void main() {
+    // Filtered out: collapse the point and park it outside the clip volume, so it costs one
+    // vertex and no fragments at all.
+    if (aShown < 0.5) {
+      gl_PointSize = 0.0;
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
     vColor = vec4(aColor.rgb, aColor.a * uFade);
     vSize = uPx * aSize * uDpr;
     gl_PointSize = vSize;
@@ -197,6 +206,12 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     return rgb ? `rgb(${rgb.join(', ')})` : noiseCss;
   };
 
+  /** The colour the palette gives one field, for the filter tree's swatches. */
+  const fieldCss = (index: number): string => {
+    const rgb = fieldRgb[index];
+    return rgb ? `rgb(${rgb.join(', ')})` : noiseCss;
+  };
+
   const clusterCss = (id: number): string => {
     const rgb = clusterRgb.get(id);
     return rgb ? `rgb(${rgb.join(', ')})` : noiseCss;
@@ -298,10 +313,18 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   for (let i = 0; i < n; i++) order[i] = i;
   order.sort((a, b) => level[b] - level[a] || influence[a] - influence[b]);
 
+  // Category filter: one byte per paper, 1 = drawn. Toggling rewrites this array and re-uploads
+  // 3.2 MB, which is far cheaper than rebuilding the position or colour buffers.
+  const shown = new Uint8Array(n).fill(1);
+  const shownAttribute = new BufferAttribute(shown, 1);
+  let hiddenCategories = new Set<number>();
+  let shownCount = n;
+
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
   geometry.setAttribute('aColor', new BufferAttribute(colors, 4, true));
   geometry.setAttribute('aSize', new BufferAttribute(sizes, 1));
+  geometry.setAttribute('aShown', shownAttribute);
   const drawPos = new Uint32Array(n);
   for (let k = 0; k < n; k++) drawPos[order[k]] = k;
 
@@ -386,6 +409,33 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   const hoverRing = makeRing(0xffffff);
   const selectRing = makeRing(0xffd166);
 
+  // ---- Time axis rod ----
+  // A vertical line through the centre of the map with a tick at every labelled year, so the
+  // height has something to be read against while the map spins. Its screen positions also
+  // drive the HTML year labels (see axisTicks).
+  const TICK_STEP = 5;
+  const tickYears: number[] = [];
+  for (let y = Math.ceil(meta.yearMin / TICK_STEP) * TICK_STEP; y <= meta.yearMax; y += TICK_STEP) {
+    tickYears.push(y);
+  }
+  const axisVerts: number[] = [0, 0, 0, 0, 0, Z_SPAN];
+  for (const year of tickYears) {
+    const z = ((year - meta.yearMin) / Math.max(1, meta.yearMax - meta.yearMin)) * Z_SPAN;
+    axisVerts.push(-0.035, 0, z, 0.035, 0, z);
+  }
+  const axisGeometry = new BufferGeometry();
+  axisGeometry.setAttribute('position', new BufferAttribute(new Float32Array(axisVerts), 3));
+  const axisMaterial = new ShaderMaterial({
+    vertexShader: LINE_VERTEX.replace('attribute vec3 aLineColor;', '').replace('vColor = aLineColor;', 'vColor = vec3(0.62, 0.68, 0.80);'),
+    fragmentShader: LINE_FRAGMENT,
+    uniforms: { uZ: { value: 0 }, uOpacity: { value: 0.55 } },
+    transparent: true, depthTest: false, depthWrite: false,
+  });
+  const axisLines = new LineSegments(axisGeometry, axisMaterial);
+  axisLines.renderOrder = 3;
+  axisLines.frustumCulled = false;
+  axisLines.visible = false;
+
   // ---- Scene ----
   const renderer = new WebGLRenderer({ antialias: false });
   renderer.setPixelRatio(window.devicePixelRatio);
@@ -395,7 +445,7 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   const scene = new Scene();
   hoverRing.renderOrder = 3;
   selectRing.renderOrder = 3;
-  scene.add(points, lines, overlay, hoverRing, selectRing);
+  scene.add(points, lines, overlay, axisLines, hoverRing, selectRing);
   const camera = new OrthographicCamera(-1, 1, 1, -1, -100, 100);
   // The map lies in the XY plane and the time axis rises along +Z, so +Z is "up" for the orbit.
   // With three's default +Y up, starting overhead would put the camera on the equator and
@@ -492,11 +542,15 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     const hi = Math.min(MAX_LEVEL + 1, lo + 1);
     const blend = clamped - lo;
     const count = levelCumulative[lo] + blend * (levelCumulative[hi] - levelCumulative[lo]);
-    return Math.max(LOD_MIN, Math.min(n, Math.round(count)));
+    // The draw range counts hidden papers too, so with a filter on it would thin the map twice
+    // over. Widen it by the share still showing to hold the on-screen density steady.
+    const visible = shownCount / n;
+    const scaled = visible > 0 ? count / visible : count;
+    return Math.max(Math.min(LOD_MIN, shownCount), Math.min(n, Math.round(scaled)));
   };
 
   /** Is paper i currently drawn? Used so hover and click can't land on a hidden dot. */
-  const isDrawn = (i: number) => drawPos[i] >= n - drawCount;
+  const isDrawn = (i: number) => shown[i] === 1 && drawPos[i] >= n - drawCount;
 
   function applyLod() {
     const next = lodFor(camera.zoom);
@@ -521,6 +575,8 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     material.uniforms.uZ.value = v;
     overlayMaterial.uniforms.uZ.value = v;
     lineMaterial.uniforms.uZ.value = v;
+    axisMaterial.uniforms.uZ.value = v;
+    axisLines.visible = v > 0.01;
   };
 
   const placeRing = (ring: Mesh, i: number | null) => {
@@ -786,6 +842,57 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     requestRender();
   }
 
+  /**
+   * Hide every paper whose category is in `hidden`. Rewrites the one-byte-per-paper visibility
+   * array and re-uploads it; the draw range widens to match so the map does not also go sparse.
+   */
+  function setHiddenCategories(hidden: Set<number>) {
+    hiddenCategories = new Set(hidden);
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const v = hiddenCategories.has(data.category[i]) ? 0 : 1;
+      shown[i] = v;
+      count += v;
+    }
+    shownCount = count;
+    shownAttribute.needsUpdate = true;
+    if (hovered && !isDrawn(hovered.index)) hovered = null;
+    if (selection && !isDrawn(selection.index)) select(null);
+    applyLod();
+    emit();
+    requestRender();
+  }
+
+  /**
+   * Where each labelled year sits on screen, for the HTML labels beside the axis rod, plus how
+   * far the map has been spun. Read every frame while the axis is up, so it is allocation-light.
+   */
+  function axisReadout() {
+    refreshViewProj();
+    const m = viewProj.elements;
+    const span = Math.max(1, meta.yearMax - meta.yearMin);
+    const ticks = tickYears.map((year) => {
+      const z = ((year - meta.yearMin) / span) * Z_SPAN * zNow;
+      const w = m[3] * 0 + m[7] * 0 + m[11] * z + m[15];
+      const ndcX = (m[0] * 0 + m[4] * 0 + m[8] * z + m[12]) / w;
+      const ndcY = (m[1] * 0 + m[5] * 0 + m[9] * z + m[13]) / w;
+      return { year, x: ((ndcX + 1) / 2) * width, y: ((1 - ndcY) / 2) * height };
+    });
+    const dx = camera.position.x - controls.target.x;
+    const dy = camera.position.y - controls.target.y;
+    return { ticks, azimuth: Math.atan2(dx, -dy), raised: zNow > 0.01 };
+  }
+
+  /** Spin the map back to its starting orientation without changing the tilt or the zoom. */
+  function resetSpin() {
+    const t = controls.target;
+    const d = Math.hypot(camera.position.x - t.x, camera.position.y - t.y, camera.position.z - t.z) || 5;
+    const polar = currentPolar();
+    camera.position.set(t.x, t.y - Math.sin(polar) * d, t.z + Math.cos(polar) * d);
+    controls.update();
+    requestRender();
+  }
+
   /** Raise or lower the publication-year axis. Rotation only makes sense once there is height. */
   function setTimeAxis(on: boolean) {
     const next = on ? 1 : 0;
@@ -794,9 +901,15 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     zAnimStart = performance.now();
     zTarget = next;
     controls.enableRotate = on;
-    // Orbit around the middle of the landscape's height, not its floor, or the cloud drifts off
-    // the top of the screen as it rises.
-    controls.target.z = on ? (Z_SPAN * 0.5) : 0;
+    // In the 3D view the map is pinned to the centre and left-drag spins it on the spot, like
+    // turning a roll on its axis: panning is off, the target is the middle of the landscape,
+    // and the polar angle is frozen so a drag can only change which way you are looking FROM,
+    // never the height you are looking from.
+    controls.enablePan = !on;
+    controls.mouseButtons.LEFT = on ? MOUSE.ROTATE : MOUSE.PAN;
+    controls.target.set(0, 0, on ? Z_SPAN * 0.5 : 0);
+    controls.minPolarAngle = on ? DEFAULT_TILT : 0;
+    controls.maxPolarAngle = on ? DEFAULT_TILT : 1.35;
     // Height is invisible from straight overhead, so switching the axis on has to tilt the
     // camera too, or the toggle would appear to do nothing.
     setTilt(on ? DEFAULT_TILT : 0);
@@ -852,9 +965,19 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     clusterOf: (i: number) => clusterById.get(cluster[i]) ?? null,
     clusterCss,
     paperCss,
+    fieldCss,
     colorByField,
     setTimeAxis,
     setTilt,
+    setHiddenCategories,
+    axisReadout,
+    resetSpin,
+    get hiddenCategories() {
+      return hiddenCategories;
+    },
+    get shownCount() {
+      return shownCount;
+    },
     /** How crowded the current view actually is. Used to tune DOT_GAP against real data. */
     debugStats() {
       refreshViewProj();
@@ -871,6 +994,10 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
       const d = dotPx();
       return {
         zoom: +camera.zoom.toFixed(2),
+        target: [+controls.target.x.toFixed(3), +controls.target.y.toFixed(3), +controls.target.z.toFixed(3)],
+        enablePan: controls.enablePan,
+        enableRotate: controls.enableRotate,
+        leftButton: controls.mouseButtons.LEFT,
         drawn: drawCount,
         onScreen,
         dotPx: +d.toFixed(2),
