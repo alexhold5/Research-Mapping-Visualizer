@@ -1,6 +1,6 @@
 import {
-  BufferAttribute, BufferGeometry, Color, Mesh, MeshBasicMaterial,
-  Matrix4, OrthographicCamera, Points, RingGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer,
+  BufferAttribute, BufferGeometry, Color, LineSegments, Mesh, MeshBasicMaterial,
+  Matrix4, MOUSE, OrthographicCamera, Points, RingGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer,
 } from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { FIELD_COLORS, OTHER_COLOR } from './util';
@@ -36,9 +36,21 @@ const MANY_CLUSTERS = 200;
 // zoomed out is that they overplot into a solid mass and you lose the landmarks. The draw-order
 // index is already sorted least-to-most influential, so "show only the top K" is a draw range
 // over its tail -- O(1), no buffer rewrite, no fetching.
-const LOD_BASE = 120_000;   // dots drawn at the fully-zoomed-out view...
-const LOD_GROWTH = 1.9;     // ...multiplied by zoom^this, until everything is drawn
-const LOD_MIN = 20_000;
+// How many is "too many" is decided by INK COVERAGE: the share of the screen the dots paint
+// over. A fixed count is the wrong target, because dot diameter also grows with zoom, so
+// holding the count steady lets the ink keep climbing -- the old curve peaked near 150%
+// coverage around zoom 3-6, where dots mostly draw on top of each other, and it reached every
+// dot by zoom 5.7 of a 500x range.
+//
+// Neighbouring dots are kept at least this many dot-diameters apart on screen, which sets the
+// pyramid level and so the density directly. Derived analytically it would be ~2.37, but the
+// pyramid stacks a cell's point together with its parents' in the same patch and cells are not
+// uniformly occupied, so the honest value is measured: 4.3 holds the dense computer-science
+// region near 15% ink across the zoom range, where 2.37 left it at 50-70%.
+const DOT_GAP = 4.3;
+// Floor on the dot count: the geometry above is conservative at the extremes, and raising the
+// time axis spreads the map over more screen and asks for less still.
+const LOD_MIN = 50_000;
 // Below this many drawn dots, tilted picking just scores them all (exact, ~1.5 ms).
 // Above it the ray's shadow is walked through the grid instead.
 const BRUTE_PICK_MAX = 400_000;
@@ -53,6 +65,7 @@ const Z_ANIM_MS = 600;
 const VERTEX = /* glsl */ `
   attribute vec4 aColor;
   attribute float aSize;
+  attribute float aShown;
   uniform float uPx;
   uniform float uDpr;
   uniform float uFade;
@@ -60,6 +73,13 @@ const VERTEX = /* glsl */ `
   varying vec4 vColor;
   varying float vSize;
   void main() {
+    // Filtered out: collapse the point and park it outside the clip volume, so it costs one
+    // vertex and no fragments at all.
+    if (aShown < 0.5) {
+      gl_PointSize = 0.0;
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
     vColor = vec4(aColor.rgb, aColor.a * uFade);
     vSize = uPx * aSize * uDpr;
     gl_PointSize = vSize;
@@ -76,6 +96,20 @@ const FRAGMENT = /* glsl */ `
     // Soften only the outermost pixel, so even tiny dots stay visible.
     float a = vColor.a * smoothstep(0.5, 0.5 - 1.0 / max(vSize, 1.0), r);
     gl_FragColor = vec4(vColor.rgb, a);
+  }
+`;
+
+const AXIS_VERTEX = /* glsl */ `
+  uniform float uZ;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position.xy, position.z * uZ, 1.0);
+  }
+`;
+
+const AXIS_FRAGMENT = /* glsl */ `
+  uniform float uOpacity;
+  void main() {
+    gl_FragColor = vec4(0.62, 0.68, 0.80, uOpacity);
   }
 `;
 
@@ -143,6 +177,12 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     return rgb ? `rgb(${rgb.join(', ')})` : noiseCss;
   };
 
+  /** The colour the palette gives one field, for the filter tree's swatches. */
+  const fieldCss = (index: number): string => {
+    const rgb = fieldRgb[index];
+    return rgb ? `rgb(${rgb.join(', ')})` : noiseCss;
+  };
+
   const clusterCss = (id: number): string => {
     const rgb = clusterRgb.get(id);
     return rgb ? `rgb(${rgb.join(', ')})` : noiseCss;
@@ -185,40 +225,73 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   // Draw order, which doubles as the level-of-detail order: the renderer draws a tail of this
   // index buffer, so whatever sits at the end is what survives when zoomed out.
   //
-  // Ranking purely by influence looked right and was badly wrong: citation data only exists for
-  // the 128,606 scraped papers, which are overwhelmingly computer science, so the top 120k was
-  // essentially "papers we have citations for" and the zoomed-out map showed arXiv as mostly CS.
+  // Points are bucketed into a quadtree-style pyramid. Level 0 is a 1x1 grid, level 1 a 2x2,
+  // and so on; each cell accepts exactly ONE point, and points are offered to the pyramid most
+  // influential first, so the most important paper in a region claims the coarsest free cell.
+  // Drawing levels 0..L therefore yields at most one dot per cell of a 2^L grid -- an evenly
+  // spread sample whose density is CAPPED everywhere.
   //
-  // Instead the budget is split. A small fixed set of LANDMARKS -- the most influential papers
-  // overall -- is always drawn and always painted last. Everything else is sampled UNIFORMLY at
-  // random, so any prefix of the order is a fair thumbnail of the whole corpus and the map keeps
-  // its shape as dots drop out.
-  //
-  // Weighting by influence rank instead of a fixed set does not work here: rank is dense near 1,
-  // so at 120k dots the influence side swallowed ~98k of the budget and the thumbnail was still
-  // mostly computer science.
-  const LANDMARKS = 8_000;
-  /** Deterministic per-index hash in [0,1) -- stable across reloads, no RNG state. */
-  const hash01 = (i: number) => {
-    let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b);
-    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-  };
-  const lodKey = new Float32Array(n);
-  for (let i = 0; i < n; i++) lodKey[i] = hash01(i) * 0.98;
-  // byScore is ascending by influence, so its last LANDMARKS entries are the top papers.
-  for (let k = Math.max(0, n - LANDMARKS); k < n; k++) {
-    lodKey[byScore[k]] = 0.99 + (0.01 * (k - (n - LANDMARKS))) / Math.max(1, LANDMARKS);
+  // That cap is the point. A flat random sample (what this replaced) is honest globally, but it
+  // thins dense and sparse regions by the same ratio, so the crowded computer-science region
+  // stayed a solid mass while the rest of the map went bare.
+  const MAX_LEVEL = 11; // 4^11 = 4.2M cells at the finest level, for 3.2M points
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    if (x[i] < minX) minX = x[i];
+    if (x[i] > maxX) maxX = x[i];
+    if (y[i] < minY) minY = y[i];
+    if (y[i] > maxY) maxY = y[i];
+  }
+  const spanX = maxX - minX || 1;
+  const spanY = maxY - minY || 1;
+
+  const occupied: Uint8Array[] = [];
+  for (let l = 0; l <= MAX_LEVEL; l++) occupied.push(new Uint8Array(1 << (2 * l)));
+  const level = new Uint8Array(n);
+  // byScore runs ascending by influence, so walking it backwards offers the best papers first.
+  for (let k = n - 1; k >= 0; k--) {
+    const i = byScore[k];
+    const fx = (x[i] - minX) / spanX;
+    const fy = (y[i] - minY) / spanY;
+    let placed = MAX_LEVEL + 1; // overflow: a cell was taken at every level
+    for (let l = 0; l <= MAX_LEVEL; l++) {
+      const side = 1 << l;
+      const col = Math.min(side - 1, (fx * side) | 0);
+      const row = Math.min(side - 1, (fy * side) | 0);
+      const cell = row * side + col;
+      if (!occupied[l][cell]) {
+        occupied[l][cell] = 1;
+        placed = l;
+        break;
+      }
+    }
+    level[i] = placed;
   }
 
+  // Running totals, so "draw levels 0..L" becomes a draw range.
+  const levelCumulative = new Uint32Array(MAX_LEVEL + 2);
+  for (let i = 0; i < n; i++) levelCumulative[level[i]]++;
+  for (let l = 1; l <= MAX_LEVEL + 1; l++) levelCumulative[l] += levelCumulative[l - 1];
+
+  // Sorted deepest level first, so the TAIL of the buffer -- the part that stays drawn when
+  // zoomed out -- holds the coarse levels. Within a level, least influential first, so the
+  // important dots are painted last and land on top.
   const order = new Uint32Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
-  order.sort((a, b) => lodKey[a] - lodKey[b]);
+  order.sort((a, b) => level[b] - level[a] || influence[a] - influence[b]);
+
+  // Category filter: one byte per paper, 1 = drawn. Toggling rewrites this array and re-uploads
+  // 3.2 MB, far cheaper than rebuilding the position or colour buffers.
+  const shown = new Uint8Array(n).fill(1);
+  const shownAttribute = new BufferAttribute(shown, 1);
+  let hiddenCategories = new Set<number>();
+  let shownCount = n;
 
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
   geometry.setAttribute('aColor', new BufferAttribute(colors, 4, true));
   geometry.setAttribute('aSize', new BufferAttribute(sizes, 1));
+  geometry.setAttribute('aShown', shownAttribute);
   const drawPos = new Uint32Array(n);
   for (let k = 0; k < n; k++) drawPos[order[k]] = k;
 
@@ -245,6 +318,33 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     ring.visible = false;
     return ring;
   };
+  // ---- Time axis rod ----
+  // A vertical line through the centre of the map with a tick at every labelled year, so the
+  // height has something to be read against while the map spins. Its projected tick positions
+  // also drive the HTML year labels (see axisReadout).
+  const TICK_STEP = 5;
+  const tickYears: number[] = [];
+  for (let yr = Math.ceil(meta.yearMin / TICK_STEP) * TICK_STEP; yr <= meta.yearMax; yr += TICK_STEP) {
+    tickYears.push(yr);
+  }
+  const axisVerts: number[] = [0, 0, 0, 0, 0, Z_SPAN];
+  for (const yr of tickYears) {
+    const z = ((yr - meta.yearMin) / Math.max(1, meta.yearMax - meta.yearMin)) * Z_SPAN;
+    axisVerts.push(-0.035, 0, z, 0.035, 0, z);
+  }
+  const axisGeometry = new BufferGeometry();
+  axisGeometry.setAttribute('position', new BufferAttribute(new Float32Array(axisVerts), 3));
+  const axisMaterial = new ShaderMaterial({
+    vertexShader: AXIS_VERTEX,
+    fragmentShader: AXIS_FRAGMENT,
+    uniforms: { uZ: { value: 0 }, uOpacity: { value: 0.55 } },
+    transparent: true, depthTest: false, depthWrite: false,
+  });
+  const axisLines = new LineSegments(axisGeometry, axisMaterial);
+  axisLines.renderOrder = 3;
+  axisLines.frustumCulled = false;
+  axisLines.visible = false;
+
   const hoverRing = makeRing(0xffffff);
 
   // ---- Scene ----
@@ -255,7 +355,7 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
 
   const scene = new Scene();
   hoverRing.renderOrder = 3;
-  scene.add(points, hoverRing);
+  scene.add(points, axisLines, hoverRing);
   const camera = new OrthographicCamera(-1, 1, 1, -1, -100, 100);
   // The map lies in the XY plane and the time axis rises along +Z, so +Z is "up" for the orbit.
   // With three's default +Y up, starting overhead would put the camera on the equator and
@@ -328,11 +428,32 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   // `order` runs least-to-most influential (noise first), so the most influential papers are its
   // tail. Drawing the last `drawCount` entries therefore shows the top papers and hides the rest.
   let drawCount = n;
-  const lodFor = (zoom: number) =>
-    Math.max(LOD_MIN, Math.min(n, Math.round(LOD_BASE * Math.pow(zoom, LOD_GROWTH))));
+  /**
+   * How many dots to draw, by picking the pyramid level whose cells land DOT_GAP dot-diameters
+   * apart on screen. Density is then capped in pixels -- everywhere, whatever the local crowding,
+   * because the pyramid already allows only one point per cell. Deriving the count from a global
+   * budget instead assumes papers are spread evenly across the map; they are not, which put the
+   * dense computer-science region at 68% ink while sparse regions sat at 22%.
+   */
+  const worldSpan = Math.max(spanX, spanY);
+  const lodFor = (_zoom: number) => {
+    const spacing = DOT_GAP * dotPx();
+    const wanted = Math.log2((worldSpan * pxPerWorld()) / spacing);
+    const clamped = Math.max(0, Math.min(MAX_LEVEL + 1, wanted));
+    // Interpolate between whole levels, or the dot count jumps as you scroll.
+    const lo = Math.floor(clamped);
+    const hi = Math.min(MAX_LEVEL + 1, lo + 1);
+    const blend = clamped - lo;
+    const count = levelCumulative[lo] + blend * (levelCumulative[hi] - levelCumulative[lo]);
+    // The draw range counts hidden papers too, so with a filter on it would thin the map twice
+    // over. Widen it by the share still showing to hold the on-screen density steady.
+    const visible = shownCount / n;
+    const scaled = visible > 0 ? count / visible : count;
+    return Math.max(Math.min(LOD_MIN, shownCount), Math.min(n, Math.round(scaled)));
+  };
 
   /** Is paper i currently drawn? Used so hover and click can't land on a hidden dot. */
-  const isDrawn = (i: number) => drawPos[i] >= n - drawCount;
+  const isDrawn = (i: number) => shown[i] === 1 && drawPos[i] >= n - drawCount;
 
   function applyLod() {
     const next = lodFor(camera.zoom);
@@ -355,6 +476,8 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
 
   const setZUniform = (v: number) => {
     material.uniforms.uZ.value = v;
+    axisMaterial.uniforms.uZ.value = v;
+    axisLines.visible = v > 0.01;
   };
 
   const placeRing = (ring: Mesh, i: number | null) => {
@@ -557,6 +680,56 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     requestRender();
   }
 
+  /**
+   * Hide every paper whose category is in `hidden`. Rewrites the one-byte-per-paper visibility
+   * array and re-uploads it; the draw range widens to match so the map does not also go sparse.
+   */
+  function setHiddenCategories(hidden: Set<number>) {
+    hiddenCategories = new Set(hidden);
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const v = hiddenCategories.has(data.category[i]) ? 0 : 1;
+      shown[i] = v;
+      count += v;
+    }
+    shownCount = count;
+    shownAttribute.needsUpdate = true;
+    if (hovered && !isDrawn(hovered.index)) hovered = null;
+    applyLod();
+    emit();
+    requestRender();
+  }
+
+  /**
+   * Where each labelled year sits on screen, for the HTML labels beside the axis rod, plus how
+   * far the map has been spun. Read every frame while the axis is up, so it is allocation-light.
+   */
+  function axisReadout() {
+    refreshViewProj();
+    const m = viewProj.elements;
+    const span = Math.max(1, meta.yearMax - meta.yearMin);
+    const ticks = tickYears.map((yr) => {
+      const z = ((yr - meta.yearMin) / span) * Z_SPAN * zNow;
+      const w = m[11] * z + m[15];
+      const ndcX = (m[8] * z + m[12]) / w;
+      const ndcY = (m[9] * z + m[13]) / w;
+      return { year: yr, x: ((ndcX + 1) / 2) * width, y: ((1 - ndcY) / 2) * height };
+    });
+    const dx = camera.position.x - controls.target.x;
+    const dy = camera.position.y - controls.target.y;
+    return { ticks, azimuth: Math.atan2(dx, -dy), raised: zNow > 0.01 };
+  }
+
+  /** Spin the map back to its starting orientation without changing the tilt or the zoom. */
+  function resetSpin() {
+    const t = controls.target;
+    const d = Math.hypot(camera.position.x - t.x, camera.position.y - t.y, camera.position.z - t.z) || 5;
+    const polar = currentPolar();
+    camera.position.set(t.x, t.y - Math.sin(polar) * d, t.z + Math.cos(polar) * d);
+    controls.update();
+    requestRender();
+  }
+
   /** Raise or lower the publication-year axis. Rotation only makes sense once there is height. */
   function setTimeAxis(on: boolean) {
     const next = on ? 1 : 0;
@@ -565,9 +738,15 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     zAnimStart = performance.now();
     zTarget = next;
     controls.enableRotate = on;
-    // Orbit around the middle of the landscape's height, not its floor, or the cloud drifts off
-    // the top of the screen as it rises.
-    controls.target.z = on ? (Z_SPAN * 0.5) : 0;
+    // In the 3D view the map is pinned to the centre and left-drag spins it on the spot, like
+    // turning a roll on its axis: panning is off, the target is the middle of the landscape,
+    // and the polar angle is frozen so a drag can only change which way you are looking FROM,
+    // never the height you are looking from.
+    controls.enablePan = !on;
+    controls.mouseButtons.LEFT = on ? MOUSE.ROTATE : MOUSE.PAN;
+    controls.target.set(0, 0, on ? Z_SPAN * 0.5 : 0);
+    controls.minPolarAngle = on ? DEFAULT_TILT : 0;
+    controls.maxPolarAngle = on ? DEFAULT_TILT : 1.35;
     // Height is invisible from straight overhead, so switching the axis on has to tilt the
     // camera too, or the toggle would appear to do nothing.
     setTilt(on ? DEFAULT_TILT : 0);
@@ -614,9 +793,41 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     clusterOf: (i: number) => clusterById.get(cluster[i]) ?? null,
     clusterCss,
     paperCss,
+    fieldCss,
     colorByField,
     setTimeAxis,
     setTilt,
+    setHiddenCategories,
+    axisReadout,
+    /** How crowded the current view actually is. Used to tune DOT_GAP against real data. */
+    debugStats() {
+      refreshViewProj();
+      const m = viewProj.elements;
+      let onScreen = 0;
+      for (let k = n - drawCount; k < n; k++) {
+        const i = order[k];
+        if (!shown[i]) continue;
+        const pz = zOf(i) * zNow;
+        const w = m[3] * x[i] + m[7] * y[i] + m[11] * pz + m[15];
+        const ndcX = (m[0] * x[i] + m[4] * y[i] + m[8] * pz + m[12]) / w;
+        const ndcY = (m[1] * x[i] + m[5] * y[i] + m[9] * pz + m[13]) / w;
+        if (ndcX >= -1 && ndcX <= 1 && ndcY >= -1 && ndcY <= 1) onScreen++;
+      }
+      const d = dotPx();
+      return {
+        zoom: +camera.zoom.toFixed(2), drawn: drawCount, onScreen, dotPx: +d.toFixed(2),
+        inkCoverage: +((onScreen * Math.PI * 0.25 * d * d) / (width * height)).toFixed(3),
+        target: [+controls.target.x.toFixed(3), +controls.target.y.toFixed(3), +controls.target.z.toFixed(3)],
+        enablePan: controls.enablePan,
+      };
+    },
+    resetSpin,
+    get hiddenCategories() {
+      return hiddenCategories;
+    },
+    get shownCount() {
+      return shownCount;
+    },
     get timeAxis() {
       return zTarget > 0;
     },
