@@ -4,8 +4,8 @@ export const escapeHtml = (s: unknown): string =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
 
-/** "Cluster 5: Foo / Bar" -> "Foo / Bar" */
-export const stripPrefix = (title: string): string => title.replace(/^Cluster \d+:\s*/, '');
+/** "Cluster 5: Foo / Bar" or "Cluster 8182 (quant-ph): Foo / Bar" -> "Foo / Bar" */
+export const stripPrefix = (title: string): string => title.replace(/^Cluster \d+(?:\s*\([^)]*\))?:\s*/, '');
 
 export const swatch = (color: string): string =>
   `<span class="swatch" style="background:${color}"></span>`;

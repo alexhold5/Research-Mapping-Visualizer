@@ -24,6 +24,9 @@ export const FADE_START_PX = 75;   // from here the bubble fades to a faint outl
 export const FADE_END_PX = 130;    // ...reached at this size
 export const BUBBLE_ALPHA = 0.95;
 export const FADED_ALPHA = 0.1;
+// An open bubble stays clickable (zooming in to fit it) until it reaches this fraction of the size clicking it
+// zooms to (CLUSTER_FIT). Past that, the bubble lets clicks through to its papers, which are big enough by then.
+export const PICK_HANDOFF = 0.6;
 export const VIEW_MARGIN = 1.15;   // bubbles this far outside the screen still count as "in view"
 export const MAX_LOADS = 4;        // cluster files fetched at the same time
 export const MAX_OPEN = 5;         // at most this many bubbles show their papers at once: the ones nearest the middle of the screen
@@ -40,15 +43,14 @@ export const R_MAX = 28;
 export const SIZE_CURVE = 1.5;     // >1 keeps most papers smallish and lets the top few stand out
 
 // Cluster titles drawn on the map. Zoomed out, a bubble's title sits in its middle (split into short lines
-// and sized to fit); once the bubble opens it moves above the outline at a constant readable size.
+// and sized to fit); once the bubble is big enough to show papers it jumps above the outline at a constant readable size.
 export const TITLE_FONT = 44;      // text size on the title's canvas (px); also sets how crisp it looks
 export const TITLE_LINE = 54;      // line height on that canvas
-export const TITLE_MIN_PX = 9;     // a centered title only appears once it would be at least this big on screen...
-export const TITLE_MAX_PX = 24;    // ...and never gets bigger than this
+export const TITLE_MIN_PX = 9;     // a centered title is never smaller than this on screen (it may spill past a small bubble)...
+export const TITLE_MAX_PX = 24;    // ...and never bigger than this
 export const TITLE_FIT_W = 1.6;    // a centered title may fill this many radii across (the bubble is 2 wide)...
 export const TITLE_FIT_H = 1.1;    // ...and this many radii tall
-export const TITLE_MOVE_START_PX = 105; // the title starts moving from the middle to the top at this bubble radius...
-export const TITLE_MOVE_END_PX = 140;   // ...and is fully at the top at this one
+export const TITLE_MOVE_PX = 75;   // at this bubble radius on screen the title moves from the middle to the top
 export const TITLE_TOP_PX = 15;    // on-screen text size of a title above an open bubble
 
 // Citation lines of the selected paper (the one whose details are open) are highlighted and can be clicked.

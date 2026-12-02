@@ -3,9 +3,9 @@ import { Group, Mesh, MeshLambertMaterial } from 'three';
 import {
   XY_SCALE, NODE_PADDING, FIT_PADDING, PAN_SLACK, FLY_MS, LEFT_INSET_PX, BOTTOM_INSET_PX, DETAILS_PANEL_PX,
   MIN_DISTANCE, BUBBLE_MAX, BUBBLE_MIN, CLUSTER_FIT, LOAD_PX, OPEN_PX, FULL_PX, FADE_START_PX, FADE_END_PX,
-  BUBBLE_ALPHA, FADED_ALPHA, VIEW_MARGIN, MAX_LOADS, MAX_OPEN, MAX_LOADED, OPEN_HYSTERESIS, INNER_RADIUS,
+  BUBBLE_ALPHA, FADED_ALPHA, PICK_HANDOFF, VIEW_MARGIN, MAX_LOADS, MAX_OPEN, MAX_LOADED, OPEN_HYSTERESIS, INNER_RADIUS,
   INNER_MAX, FILL, R_MIN, R_MAX, SIZE_CURVE, TITLE_FONT, TITLE_MIN_PX, TITLE_MAX_PX, TITLE_FIT_W, TITLE_FIT_H,
-  TITLE_MOVE_START_PX, TITLE_MOVE_END_PX, TITLE_TOP_PX, EDGE_PICK_PX, EDGE_DIM, EDGE_HIGHLIGHT,
+  TITLE_MOVE_PX, TITLE_TOP_PX, EDGE_PICK_PX, EDGE_DIM, EDGE_HIGHLIGHT,
   EDGE_WIDTH_BOOST, HALO_WIDTH, HALO_MIN, HALO_MIN_PX, UNIT_SPHERE, HALO_MATERIAL, DIMMED_COLOR, PAPER_LIGHTEN,
 } from '../constants';
 import type {
@@ -176,7 +176,9 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   const haloRadius = (n: GraphNode) => n.radius + Math.max(HALO_MIN, n.radius * HALO_WIDTH, HALO_MIN_PX / pxPerUnitNow);
   const updateHalo = (n: GraphNode | null | undefined) => {
     if (!n?.halo) return;
-    n.halo.visible = n === hovered || n === detailsFor || n === searchHover || n === edgeHoverNode;
+    // An open bubble is see-through, so its white halo would show as a white disc: no outline for it.
+    n.halo.visible = (n === hovered || n === detailsFor || n === searchHover || n === edgeHoverNode)
+      && !(n.kind === 'cluster' && n.open);
     n.halo.scale.setScalar(haloRadius(n));
   };
   function makeHalo(n: GraphNode): Mesh {
@@ -201,6 +203,9 @@ export function createEngine(container: HTMLElement, overview: Overview, options
     n.titleCenter = n.titleTop = null; // (re)built on demand: the library recreates this object when the bubble re-enters the time window
     group.add(sphere);
     group.add(makeHalo(n));
+    // The library builds this object some time after we hand it the data, so the last level-of-detail pass
+    // skipped this bubble (no title, size or opacity yet). Run another one now that it exists.
+    scheduleLOD();
     return group;
   }
   const nodeObject = (n: GraphNode) => (n.kind === 'cluster' ? makeBubble(n) : makeHalo(n));
@@ -594,28 +599,25 @@ export function createEngine(container: HTMLElement, overview: Overview, options
       return;
     }
     const t = n.title;
-    const moved = n.open ? smoothstep(TITLE_MOVE_START_PX, TITLE_MOVE_END_PX, n.px) : 0; // 0 = middle, 1 = top
+    // Based on on-screen size rather than whether the bubble is open, so a big bubble that is still loading (or
+    // past the MAX_OPEN limit) also gets the on-screen top title instead of one stuck at its possibly off-screen middle.
+    const atTop = n.px >= TITLE_MOVE_PX;
 
-    // -- Middle: sized to fit inside the bubble, hidden when it would be too small to read --
-    let centerAlpha = 0;
-    let centerScale = 0;
-    if (moved < 1) {
+    // -- Middle: sized to fit inside the bubble, but kept between TITLE_MIN_PX and TITLE_MAX_PX on screen --
+    if (!atTop) {
       const fit = Math.min((TITLE_FIT_W * n.radius) / t.centerDims.w, (TITLE_FIT_H * n.radius) / t.centerDims.h);
       const fontPx = fit * TITLE_FONT * pxPerUnit; // how big the text would look on screen
-      centerScale = fontPx > TITLE_MAX_PX ? (fit * TITLE_MAX_PX) / fontPx : fit;
-      centerAlpha = smoothstep(TITLE_MIN_PX - 1, TITLE_MIN_PX + 2, Math.min(fontPx, TITLE_MAX_PX)) * (1 - moved);
-    }
-    if (centerAlpha > 0.01) {
+      const scale = (fit * Math.min(Math.max(fontPx, TITLE_MIN_PX), TITLE_MAX_PX)) / fontPx;
       if (!n.titleCenter) n.group.add((n.titleCenter = makeTitleSprite(t.lines, t.centerDims)));
       n.titleCenter.visible = true;
-      n.titleCenter.material.opacity = centerAlpha;
-      n.titleCenter.scale.set(t.centerDims.w * centerScale, t.centerDims.h * centerScale, 1);
+      n.titleCenter.material.opacity = 1;
+      n.titleCenter.scale.set(t.centerDims.w * scale, t.centerDims.h * scale, 1);
     } else if (n.titleCenter) {
       n.titleCenter.visible = false;
     }
 
     // -- Top: constant on-screen size, just above the outline, kept inside the visible area --
-    if (moved > 0.01) {
+    if (atTop) {
       if (!n.titleTop) n.group.add((n.titleTop = makeTitleSprite(t.oneLine, t.topDims)));
       const k = TITLE_TOP_PX / (TITLE_FONT * pxPerUnit);
       const w = t.topDims.w * k;
@@ -633,7 +635,7 @@ export function createEngine(container: HTMLElement, overview: Overview, options
       const span = outline - w / 2; // ...and above the bubble horizontally
       x = span > 0 ? Math.min(Math.max(x, -span), span) : 0;
       n.titleTop.visible = true;
-      n.titleTop.material.opacity = moved;
+      n.titleTop.material.opacity = 1;
       n.titleTop.scale.set(w, h, 1);
       n.titleTop.position.set(x, y, 0);
     } else if (n.titleTop) {
@@ -695,6 +697,10 @@ export function createEngine(container: HTMLElement, overview: Overview, options
       open.add(routed);
     }
 
+    // The on-screen radius clicking a bubble zooms it to (see clusterView); past PICK_HANDOFF of it, clicks go to its papers.
+    const free = freeSize();
+    const handoffPx = (PICK_HANDOFF * CLUSTER_FIT * Math.min(free.w, free.h)) / 2;
+
     const now = performance.now();
     for (const n of bubbleNodes) {
       n.open = open.has(n.id);
@@ -708,8 +714,9 @@ export function createEngine(container: HTMLElement, overview: Overview, options
         (n.sphere.material as MeshLambertMaterial).opacity = n.open
           ? lerp(BUBBLE_ALPHA, FADED_ALPHA, smoothstep(FADE_START_PX, FADE_END_PX, n.px))
           : pinned ? FADED_ALPHA : BUBBLE_ALPHA;
-        // An open bubble must not catch the mouse, or you could never hover the papers inside it.
-        n.sphere.raycast = n.open || pinned ? noRaycast : Mesh.prototype.raycast;
+        // While its papers are still too small to hit, an open bubble stays clickable (to zoom in to it). Once it is
+        // big enough it must stop catching the mouse, or you could never hover the papers inside it.
+        n.sphere.raycast = (n.open && n.px >= handoffPx) || pinned ? noRaycast : Mesh.prototype.raycast;
       }
       updateHalo(n);
       updateTitle(n, pxPerUnit, view);
