@@ -11,6 +11,11 @@ export const BOTTOM_INSET_PX = 150; // height the timeline box covers at the bot
 export const DETAILS_PANEL_PX = 412; // width the paper details panel covers on the right (panel + margin)
 export const MIN_DISTANCE = 10;    // closest the camera can get (small bubbles need to fill the screen)
 
+// Phones: screens this narrow or narrower get the mobile layout (keep in sync with the @media rules in styles.css).
+export const PHONE_MAX_PX = 700;
+export const isPhone = (): boolean => window.matchMedia(`(max-width: ${PHONE_MAX_PX}px)`).matches;
+export const SHEET_FRACTION = 0.45; // on phones the paper details slide up from the bottom and cover this much of the screen
+
 // Bubbles: radius ~ sqrt(papers), so AREA is proportional to the number of papers.
 export const BUBBLE_MAX = 30;      // radius of the biggest cluster
 export const BUBBLE_MIN = 2;       // smallest a bubble can shrink to when the time window / field filter is narrowed
@@ -54,10 +59,17 @@ export const TITLE_MOVE_PX = 75;   // at this bubble radius on screen the title 
 export const TITLE_TOP_PX = 15;    // on-screen text size of a title above an open bubble
 
 // Citation lines of the selected paper (the one whose details are open) are highlighted and can be clicked.
-export const EDGE_PICK_PX = 9;          // a click this close (in screen pixels) to a highlighted line follows it
+export const EDGE_PICK_PX = 9;          // a click this close (in screen pixels) to a highlighted line follows it...
+export const EDGE_PICK_TOUCH_PX = 22;   // ...or a tap this close, on touch screens (fingers are less precise)
+// The graph library counts ANY mouse movement during a click as a drag and drops the click (a trackpad click often moves
+// a pixel or two). A press that moved less than this is still treated as a click.
+export const CLICK_SLOP_PX = 6;
 export const EDGE_DIM = 0.3;            // other lines fade to this fraction of their brightness while a paper is selected
 export const EDGE_HIGHLIGHT = 'rgba(255, 255, 255, 0.95)';
 export const EDGE_WIDTH_BOOST = 2.4;    // highlighted paper-to-paper lines are this much thicker (and their arrows bigger)
+// Touch screens: the line a tap picked (shown in the preview card) stands out from the other highlighted lines.
+export const EDGE_SELECTED = '#ffd34d';
+export const EDGE_SELECTED_BOOST = 1.8; // ...and is this much thicker again than a highlighted line
 
 // Outline = a slightly bigger white sphere behind the node ("halo").
 export const HALO_WIDTH = 0.18;    // outline thickness as a fraction of the node's radius

@@ -6,7 +6,7 @@ import { Swatch } from './Swatch';
 const MAX_RESULTS = 8;
 
 /** Type a topic (or just focus the box for the biggest clusters) and jump to a cluster. */
-export function ClusterSearch({ engine }: { engine: Engine }) {
+export function ClusterSearch({ engine, onPick }: { engine: Engine; onPick?: () => void }) {
   const { clusters } = engine.overview;
   const [query, setQuery] = useState('');
   const [listOpen, setListOpen] = useState(false);
@@ -42,6 +42,7 @@ export function ClusterSearch({ engine }: { engine: Engine }) {
     close();
     (document.activeElement as HTMLElement | null)?.blur();
     engine.navigate(`#cluster=${c.id}`);
+    onPick?.();
   };
   // The first match is highlighted as soon as there is something typed.
   const activeIndex = active >= 0 && active < shown.length ? active : shown.length && q ? 0 : -1;

@@ -11,6 +11,13 @@ To run the website locally, perform the following steps:
 - Run the command "npm run dev"
 - Access the website at the localhost url provided in the terminal
 
+## Regenerating the map data
+
+The clustered view's data lives in `web/public/data/maps/`. It is built from the full dataset CSV (`web/public/data/enriched_arXiv_scientific_full_dataset.csv`) by two scripts, run from the repo root:
+
+- `python export_maps.py` writes each map's `overview.json` and `clusters/` files (bubbles, paper positions, titles, citations). It is the slow one.
+- `python export_details.py` writes each map's `details/` files: the authors and abstract of every paper the cluster files show, which the website loads when a paper is selected. Rerun it whenever `export_maps.py` changes which papers are shown. It does not need `export_maps.py` to be rerun. Add `--abstract-chars 400` to shorten abstracts if the full text makes the site too big to deploy.
+
 ## Accessing the current stable deployment
 
 There is a github pages deployment of the website at the following url: https://alexhold5.github.io/Research-Mapping-Visualizer/. This URL is subject to change

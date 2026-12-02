@@ -99,7 +99,7 @@ export function Timeline({ engine }: { engine: Engine }) {
       </div>
       <div id="tl-ticks">
         {ticks.map((y) => (
-          <span key={y} style={{ left: pct(y) }}>
+          <span key={y} className={y % 10 ? 'minor' : undefined} style={{ left: pct(y) }}>
             {y}
           </span>
         ))}

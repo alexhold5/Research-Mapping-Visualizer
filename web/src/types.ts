@@ -86,7 +86,16 @@ export interface PaperInfo {
   categoryCode: string;
   authors: string[];
   abstract: string;
+  /** The abstract was shortened when exported (export_details.py --abstract-chars); arXiv has the rest. */
+  abstractTruncated?: boolean;
   arxivId: string;
+}
+
+/** One paper's entry in a drill-down map's details/<cluster>.json (written by export_details.py). */
+export interface PaperDetail {
+  authors: string[];
+  abstract: string;
+  truncated?: boolean;
 }
 
 export interface RawPaper extends PaperInfo {
@@ -202,5 +211,13 @@ export interface EdgeTip {
   verb: string;
   title: string;
 }
+
+/**
+ * Touch screens have no hover, so the first tap on a bubble or a citation line shows a card with what its hover
+ * tooltip would say, and a button (or a second tap) does what a click would.
+ */
+export type Preview =
+  | { kind: 'node'; html: string; action: string } // html: the node's hover tooltip text (already escaped)
+  | { kind: 'edge'; verb: string; title: string; action: string };
 
 export type FieldFilter = string | null;

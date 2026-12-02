@@ -5,12 +5,12 @@ import {
   MIN_DISTANCE, BUBBLE_MAX, BUBBLE_MIN, CLUSTER_FIT, LOAD_PX, OPEN_PX, FULL_PX, FADE_START_PX, FADE_END_PX,
   BUBBLE_ALPHA, FADED_ALPHA, PICK_HANDOFF, VIEW_MARGIN, MAX_LOADS, MAX_OPEN, MAX_LOADED, OPEN_HYSTERESIS, INNER_RADIUS,
   INNER_MAX, FILL, R_MIN, R_MAX, SIZE_CURVE, TITLE_FONT, TITLE_MIN_PX, TITLE_MAX_PX, TITLE_FIT_W, TITLE_FIT_H,
-  TITLE_MOVE_PX, TITLE_TOP_PX, EDGE_PICK_PX, EDGE_DIM, EDGE_HIGHLIGHT,
-  EDGE_WIDTH_BOOST, HALO_WIDTH, HALO_MIN, HALO_MIN_PX, UNIT_SPHERE, HALO_MATERIAL, DIMMED_COLOR, PAPER_LIGHTEN,
+  TITLE_MOVE_PX, TITLE_TOP_PX, EDGE_PICK_PX, EDGE_PICK_TOUCH_PX, CLICK_SLOP_PX, isPhone, SHEET_FRACTION, EDGE_DIM, EDGE_HIGHLIGHT,
+  EDGE_WIDTH_BOOST, EDGE_SELECTED, EDGE_SELECTED_BOOST, HALO_WIDTH, HALO_MIN, HALO_MIN_PX, UNIT_SPHERE, HALO_MATERIAL, DIMMED_COLOR, PAPER_LIGHTEN,
 } from '../constants';
 import type {
-  BubbleNode, ClusterFile, ClusterSummary, EdgeTip, FieldFilter, GraphLink, GraphNode, LayoutLink,
-  LoadedCluster, Overview, PaperNode, YearSeries,
+  BubbleNode, ClusterFile, ClusterSummary, EdgeTip, FieldFilter, GraphLink, GraphNode, LayoutLink, Preview,
+  LoadedCluster, Overview, PaperDetail, PaperNode, YearSeries,
 } from '../types';
 import { dim, lighten, withAlpha } from './color';
 import { createFieldHelpers } from './fields';
@@ -84,6 +84,12 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   let pinnedClusters = new Set<number>();
   let edgeHoverNode: GraphNode | null = null; // the paper/bubble at the far end of the line under the mouse
   let edgeTip: EdgeTip | null = null;
+  // Touch: no hover, so a finger gets no hover tooltips and its first tap shows a preview card (see "Touch screens").
+  // Decided per event from its pointerType, not once per device: touchscreen laptops have a mouse or trackpad too.
+  let touchInput = false; // the last pointer event came from a finger
+  const isTouch = (event?: Event) => (event as PointerEvent | undefined)?.pointerType === 'touch';
+  let preview: Preview | null = null;
+  let previewTarget: GraphNode | GraphLink | null = null; // the bubble or line the card describes
   const loaded = new Map<number, LoadedCluster>();
   const loading = new Set<number>();
   const failed = new Set<number>();
@@ -177,7 +183,7 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   const updateHalo = (n: GraphNode | null | undefined) => {
     if (!n?.halo) return;
     // An open bubble is see-through, so its white halo would show as a white disc: no outline for it.
-    n.halo.visible = (n === hovered || n === detailsFor || n === searchHover || n === edgeHoverNode)
+    n.halo.visible = (n === hovered || n === detailsFor || n === searchHover || n === edgeHoverNode || n === previewTarget)
       && !(n.kind === 'cluster' && n.open);
     n.halo.scale.setScalar(haloRadius(n));
   };
@@ -210,7 +216,8 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   }
   const nodeObject = (n: GraphNode) => (n.kind === 'cluster' ? makeBubble(n) : makeHalo(n));
 
-  function nodeLabel(n: GraphNode): string {
+  // The hover tooltip. `hint` = end with what clicking does (the touch preview card has a button for that instead).
+  function nodeLabel(n: GraphNode, hint = true): string {
     if (n.kind === 'cluster') {
       const c = n.cluster;
       const filtered = fieldFilter !== null;
@@ -222,15 +229,15 @@ export function createEngine(container: HTMLElement, overview: Overview, options
         <b>${escapeHtml(stripPrefix(c.title))}</b><br/>
         ${inRange.toLocaleString()} papers${note}<br/>
         Mostly ${escapeHtml(c.categoryName)} (${Math.round(c.categoryShare * 100)}%)<br/>
-        Top paper: ${escapeHtml(c.topPaper)}<br/>
-        <span style="color:#8b92a5">${c.map ? 'Click to open its map · zoom in to see its clusters' : 'Click or zoom in to open'}</span>`;
+        Top paper: ${escapeHtml(c.topPaper)}
+        ${hint ? `<br/><span style="color:#8b92a5">${c.map ? 'Click to open its map · zoom in to see its clusters' : 'Click or zoom in to open'}</span>` : ''}`;
     }
     if (n.opens) {
       const whole = n.opens.cluster === undefined; // the node stands for a whole category map, not one cluster
       return `
         <b>${escapeHtml(n.title)}</b><br/>
-        ${n.opens.papers.toLocaleString()} papers${whole ? '' : ` · a cluster of ${escapeHtml(n.opens.map)}`}<br/>
-        <span style="color:#8b92a5">Click to open ${whole ? 'its map' : `it in the ${escapeHtml(n.opens.map)} map`}</span>`;
+        ${n.opens.papers.toLocaleString()} papers${whole ? '' : ` · a cluster of ${escapeHtml(n.opens.map)}`}
+        ${hint ? `<br/><span style="color:#8b92a5">Click to open ${whole ? 'its map' : `it in the ${escapeHtml(n.opens.map)} map`}</span>` : ''}`;
     }
     // Citation counts and influence aren't in every dataset yet; leave out what is missing.
     const stats = [
@@ -246,6 +253,7 @@ export function createEngine(container: HTMLElement, overview: Overview, options
 
   // Lines between bubbles light up for the hovered bubble; the rest stay faint.
   function linkColor(l: GraphLink): string {
+    if (l === previewTarget) return EDGE_SELECTED;
     if (attached.has(l)) return EDGE_HIGHLIGHT;
     let color: string;
     if (l.kind === 'cluster') {
@@ -258,8 +266,12 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   }
   // Paper-to-paper lines scale with their cluster (their papers are tiny in world units); lines between
   // bubbles, or from a paper to a far-away bubble, are hairlines so they look right at any zoom.
-  const linkWidth = (l: GraphLink) => (l.kind === 'paper' ? 2 * l.scale! * (attached.has(l) ? EDGE_WIDTH_BOOST : 1) : 0);
-  const arrowLength = (l: GraphLink) => (l.kind === 'paper' ? 8 * l.scale! * (attached.has(l) ? EDGE_WIDTH_BOOST : 1) : 0);
+  // The previewed line gets a real width even if it is a hairline (a line that ends at another cluster's bubble).
+  const edgeBoost = (l: GraphLink) =>
+    l === previewTarget ? EDGE_WIDTH_BOOST * EDGE_SELECTED_BOOST : attached.has(l) ? EDGE_WIDTH_BOOST : 1;
+  const linkWidth = (l: GraphLink) => (l.kind === 'paper' || l === previewTarget ? 2 * l.scale! * edgeBoost(l) : 0);
+  const arrowLength = (l: GraphLink) => (l.kind === 'paper' || l === previewTarget ? 8 * l.scale! * edgeBoost(l) : 0);
+  const restyleLinks = () => graph.linkColor(linkColor).linkWidth(linkWidth).linkDirectionalArrowLength(arrowLength);
 
   // ---- The graph ----
   // The library's typings are loose about node/link shapes, so the instance is untyped; everything we
@@ -280,7 +292,8 @@ export function createEngine(container: HTMLElement, overview: Overview, options
     .nodeRelSize(1)
     .nodeResolution(12)
     .enableNodeDrag(false)
-    .nodeLabel(nodeLabel)
+    // Touch screens have no hover: a tooltip would just stick wherever the last tap was. They get a preview card instead.
+    .nodeLabel((n: GraphNode) => (touchInput ? '' : nodeLabel(n)))
     .linkColor(linkColor)
     .linkWidth(linkWidth)
     .linkDirectionalArrowLength(arrowLength) // arrows only for paper-to-paper citations
@@ -291,13 +304,7 @@ export function createEngine(container: HTMLElement, overview: Overview, options
       updateHalo(n);
       if (n?.kind === 'cluster' || prev?.kind === 'cluster') graph.linkColor(linkColor); // re-apply so the lines re-color
     })
-    .onNodeClick((n: GraphNode) => {
-      // Drill down a level: a category bubble opens its map; one of its cluster nodes opens that map at that cluster.
-      if (n.kind === 'cluster' && n.cluster.map && options.onOpenMap) options.onOpenMap(n.cluster.map);
-      else if (n.kind === 'paper' && n.opens && options.onOpenMap) options.onOpenMap(n.opens.map, n.opens.cluster);
-      else if (n.kind === 'cluster') navigate(`#cluster=${n.id}`);
-      else selectPaper(n);
-    })
+    .onNodeClick((n: GraphNode, event: PointerEvent) => handleNodeClick(n, event))
     // A click on empty space follows a highlighted line if one is right there; otherwise it deselects.
     .onBackgroundClick((event: MouseEvent) => handleEmptyClick(event))
     .onLinkClick((_link: GraphLink, event: MouseEvent) => handleEmptyClick(event))
@@ -342,7 +349,11 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   // The info panel covers the left edge and the timeline covers the bottom, so views are fitted
   // into the free space (wide/tall screens only; on small windows the panels just overlay the map).
   const leftInset = () => (window.innerWidth >= 1100 ? LEFT_INSET_PX : 0);
-  const bottomInset = () => (window.innerHeight >= 600 ? BOTTOM_INSET_PX : 0);
+  // On phones an open paper's details cover the bottom of the screen (over the timeline) instead of the right side.
+  const bottomInset = () =>
+    detailsFor && isPhone()
+      ? window.innerHeight * SHEET_FRACTION
+      : window.innerHeight >= 600 ? BOTTOM_INSET_PX : 0;
   const freeSize = () => ({ w: window.innerWidth - leftInset(), h: window.innerHeight - bottomInset() });
   interface View { x: number; y: number; z: number }
   // A camera position that puts world point (x, y) in the middle of the free area at `distance`.
@@ -579,6 +590,66 @@ export function createEngine(container: HTMLElement, overview: Overview, options
     return pending.get(id)!;
   }
 
+  function handleNodeClick(n: GraphNode, event?: Event) {
+    // Touch: the first tap on a bubble (or a node that opens another map) shows what it is; a second tap goes in.
+    // A paper opens straight away: its details sheet already shows everything its tooltip would.
+    if (isTouch(event) && (n.kind === 'cluster' || n.opens) && previewTarget !== n) previewNode(n);
+    else activateNode(n);
+  }
+
+  // What clicking a node does.
+  function activateNode(n: GraphNode) {
+    clearPreview();
+    // Drill down a level: a category bubble opens its map; one of its cluster nodes opens that map at that cluster.
+    if (n.kind === 'cluster' && n.cluster.map && options.onOpenMap) options.onOpenMap(n.cluster.map);
+    else if (n.kind === 'paper' && n.opens && options.onOpenMap) options.onOpenMap(n.opens.map, n.opens.cluster);
+    else if (n.kind === 'cluster') navigate(`#cluster=${n.id}`);
+    else selectPaper(n);
+  }
+
+  // ---- Touch screens: a preview card instead of hover tooltips ----
+  function setPreview(target: GraphNode | GraphLink, p: Preview) {
+    clearPreview(false);
+    previewTarget = target;
+    preview = p;
+    if ('source' in target) { // a citation line: recolor it, and outline the paper (or bubble) at its far end
+      edgeHoverNode = farEnd(target);
+      updateHalo(edgeHoverNode);
+      restyleLinks();
+    } else {
+      updateHalo(target);
+    }
+    emit();
+  }
+  function previewNode(n: GraphNode) {
+    const action = n.kind === 'cluster' ? (n.cluster.map ? 'Open its map' : 'Zoom in') : 'Open it';
+    setPreview(n, { kind: 'node', html: nodeLabel(n, false), action });
+  }
+  function previewEdge(l: GraphLink) {
+    setPreview(l, {
+      kind: 'edge',
+      verb: endpoint(l.source) === detailsFor ? 'Cites' : 'Cited by',
+      title: farEndTitle(l),
+      action: 'Go to paper',
+    });
+  }
+  function clearPreview(notify = true) {
+    if (!previewTarget) return;
+    const target = previewTarget;
+    previewTarget = preview = null;
+    if ('source' in target) { clearEdgeHover(); restyleLinks(); }
+    else updateHalo(target);
+    if (notify) emit();
+  }
+  /** The card's button: do what clicking the previewed bubble or line does. */
+  function confirmPreview() {
+    const target = previewTarget;
+    clearPreview();
+    if (!target) return;
+    if ('source' in target) followEdge(target);
+    else activateNode(target);
+  }
+
   // ---- Level of detail ----
   // How big a bubble looks on screen decides how much of it we show: far away it is a solid
   // bubble; up close it is a faint outline around its papers.
@@ -746,6 +817,7 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   // shared, and the browser's back button flies back out. #cluster=12&paper=ARXIV:1234.5678 also
   // opens that paper's details. Zooming by hand doesn't change the URL.
   function route() {
+    clearPreview(); // a preview describes what was on screen before
     const m = /^#cluster=(\d+)(?:&paper=(.+))?$/.exec(location.hash);
     if (m) return goToCluster(Number(m[1]), m[2] ? decodeURIComponent(m[2]) : null);
     if (routed !== null) goHome();
@@ -850,16 +922,51 @@ export function createEngine(container: HTMLElement, overview: Overview, options
 
   // ---- Paper details panel ----
   function openDetails(n: PaperNode) {
+    clearPreview(false);
     const prev = detailsFor;
     detailsFor = n;
     updateHalo(prev);
     updateHalo(n);
     pinCitations(n);
     refreshHighlight();
+    loadDetails(n);
     emit();
   }
 
+  // Drill-down maps keep authors and abstracts out of the cluster files (they are only needed for the selected paper):
+  // they are in details/<cluster>.json (export_details.py), fetched the first time one of the cluster's papers is opened.
+  const detailFiles = new Map<number, Record<string, PaperDetail>>(); // cluster id -> its papers' details
+  const detailFetches = new Map<number, Promise<void>>();
+  let detailsLoading = false; // the open paper's details are on their way
+  function fillDetails(n: PaperNode) {
+    const d = detailFiles.get(n.bubble.id)?.[n.id];
+    if (!d) return;
+    n.authors = d.authors;
+    n.abstract = d.abstract;
+    n.abstractTruncated = d.truncated;
+  }
+  function loadDetails(n: PaperNode) {
+    detailsLoading = false;
+    if (!options.slim || n.opens) return; // the original map's files include them; "opens" nodes aren't papers
+    const id = n.bubble.id;
+    if (detailFiles.has(id)) { fillDetails(n); return; }
+    detailsLoading = true;
+    if (!detailFetches.has(id)) {
+      detailFetches.set(id, fetchJson<Record<string, PaperDetail>>(`${options.dataDir}details/${id}.json`)
+        .then((file) => { detailFiles.set(id, file); })
+        .catch((err) => { console.error(err); }) // missing file (export_details.py not run): shown without them
+        .finally(() => { detailFetches.delete(id); }));
+    }
+    detailFetches.get(id)!.then(() => {
+      if (destroyed || detailsFor !== n) return; // another paper was opened meanwhile (it started its own load)
+      fillDetails(n);
+      detailsLoading = false;
+      emit();
+    });
+  }
+
   function closeDetails() {
+    clearPreview(false);
     const prev = detailsFor;
     detailsFor = null;
     updateHalo(prev);
@@ -914,20 +1021,20 @@ export function createEngine(container: HTMLElement, overview: Overview, options
       }
     }
     clearEdgeHover();
-    graph.linkColor(linkColor).linkWidth(linkWidth).linkDirectionalArrowLength(arrowLength);
+    restyleLinks();
     graph.nodeVisibility(isVisible).linkVisibility(linkVisible); // which papers and lines show depends on the selection
     updateEdgeHover(); // the mouse may be resting on one of the new lines
   }
 
   // The highlighted, visible line nearest the mouse (within EDGE_PICK_PX), found in screen space so it
   // works for hairlines and at any zoom.
-  function pickEdge(clientX: number, clientY: number): GraphLink | null {
+  function pickEdge(clientX: number, clientY: number, touch = false): GraphLink | null {
     if (!attached.size) return null;
     const rect = canvas.getBoundingClientRect();
     const px = clientX - rect.left;
     const py = clientY - rect.top;
     let best: GraphLink | null = null;
-    let bestDistance = EDGE_PICK_PX;
+    let bestDistance = touch ? EDGE_PICK_TOUCH_PX : EDGE_PICK_PX;
     for (const l of attached) {
       if (!linkVisible(l)) continue;
       const a = endpoint(l.source)!;
@@ -960,8 +1067,11 @@ export function createEngine(container: HTMLElement, overview: Overview, options
     }
   }
   function handleEmptyClick(event?: MouseEvent) {
-    const l = event && pickEdge(event.clientX, event.clientY);
-    if (l) followEdge(l);
+    const touch = isTouch(event);
+    const l = event && pickEdge(event.clientX, event.clientY, touch);
+    if (l && touch && previewTarget !== l) previewEdge(l); // touch: the first tap on a line shows where it leads
+    else if (!l && previewTarget) clearPreview(); // tapping empty map just dismisses the card
+    else if (l) { clearPreview(); followEdge(l); }
     else closeDetails();
   }
 
@@ -1002,6 +1112,7 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   }
   let edgeHoverQueued = false;
   const onPointerMove = (e: PointerEvent) => {
+    if (isTouch(e)) return; // no hover for a finger (taps show a preview card instead)
     lastPointer = { x: e.clientX, y: e.clientY };
     if (e.buttons) { clearEdgeHover(); return; } // dragging the map
     if (edgeHoverQueued) return;
@@ -1012,6 +1123,32 @@ export function createEngine(container: HTMLElement, overview: Overview, options
   const onPointerLeave = () => { lastPointer = null; clearEdgeHover(); };
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerleave', onPointerLeave);
+
+  // Which input is in use, and clicks the library drops: it treats a press as a drag (no click, the map pans) as soon
+  // as a mouse moves at all, or a finger/pen more than 1px. A press that moved less than CLICK_SLOP_PX is a click here.
+  // These listeners are on the canvas, so they run before the library's (on an element around it).
+  let press: { x: number; y: number; libDrag: boolean } | null = null;
+  const onPressStart = (e: PointerEvent) => {
+    touchInput = isTouch(e);
+    press = e.button === 0 ? { x: e.clientX, y: e.clientY, libDrag: false } : null;
+  };
+  const onPressMove = (e: PointerEvent) => {
+    touchInput = isTouch(e);
+    // The library's own drag test (three-render-objects), so this knows exactly when it will drop the click.
+    if (press && (e.pointerType === 'mouse' || Math.abs(e.movementX) > 1 || Math.abs(e.movementY) > 1)) press.libDrag = true;
+  };
+  const onPressEnd = (e: PointerEvent) => {
+    const p = press;
+    press = null;
+    if (!p?.libDrag || e.button !== 0) return; // not a drag: the library reports this click itself
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP_PX) return; // a real drag (a pan)
+    // The library stops updating what is under the pointer once it sees a drag, so `hovered` is still what was
+    // under it when the press started: the thing that was clicked.
+    frame(() => (hovered ? handleNodeClick(hovered, e) : handleEmptyClick(e)));
+  };
+  canvas.addEventListener('pointerdown', onPressStart);
+  canvas.addEventListener('pointermove', onPressMove);
+  canvas.addEventListener('pointerup', onPressEnd);
 
   // Esc closes the details panel first; pressing it again flies back out to the whole map.
   const onKeyDown = (e: KeyboardEvent) => {
@@ -1055,6 +1192,9 @@ export function createEngine(container: HTMLElement, overview: Overview, options
     canvas.removeEventListener('wheel', cancelFlight);
     canvas.removeEventListener('pointermove', onPointerMove);
     canvas.removeEventListener('pointerleave', onPointerLeave);
+    canvas.removeEventListener('pointerdown', onPressStart);
+    canvas.removeEventListener('pointermove', onPressMove);
+    canvas.removeEventListener('pointerup', onPressEnd);
     controls.removeEventListener('change', onControlsChange);
     listeners.clear();
     graph._destructor();
@@ -1093,11 +1233,15 @@ export function createEngine(container: HTMLElement, overview: Overview, options
     get windowLo() { return windowLo; },
     get windowHi() { return windowHi; },
     get edgeTip() { return edgeTip; },
+    get detailsLoading() { return detailsLoading; },
+    get preview() { return preview; },
     histogram,
     timelineSummary,
     focusedPaperCount,
     // Actions.
     navigate,
+    confirmPreview,
+    clearPreview: () => clearPreview(),
     /** Switch to another map (drill-down maps only). */
     openMap: (mapId: string, cluster?: number) => options.onOpenMap?.(mapId, cluster),
     goHome,

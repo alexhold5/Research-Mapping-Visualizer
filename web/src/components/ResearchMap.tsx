@@ -6,6 +6,7 @@ import type { Overview } from '../types';
 import { DetailsPanel } from './DetailsPanel';
 import { EdgeTipView } from './EdgeTipView';
 import { Hud } from './Hud';
+import { PreviewCard } from './PreviewCard';
 import { Timeline } from './Timeline';
 
 /** The map and its panels. The engine draws the 3D scene into the #graph div; the panels are React. */
@@ -36,6 +37,7 @@ export function ResearchMap({ overview, onOpenMap }: { overview: Overview; onOpe
           <DetailsPanel engine={engine} />
           <Timeline engine={engine} />
           <EdgeTipView engine={engine} />
+          <PreviewCard engine={engine} />
         </>
       )}
     </>

@@ -309,6 +309,12 @@ html, body {
   color: #fff;
 }
 
+#details .hint {
+  margin: 4px 0 0;
+  color: #8b92a5;
+  font-size: 12px;
+}
+
 #details-link {
   display: inline-block;
   margin-top: 16px;
@@ -599,4 +605,206 @@ html, body {
 
 #view-switch:hover {
   border-color: rgba(255, 255, 255, 0.35);
+}
+
+/* Touch screens: the card a first tap on a bubble or citation line shows (instead of a hover tooltip).
+   It sits at the top, under the view switch, so it never covers the timeline or a paper's details. */
+#preview-card {
+  position: fixed;
+  top: 58px;
+  left: 50%;
+  z-index: 16;
+  width: min(420px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: 10px 12px;
+  background: rgba(15, 18, 26, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  transform: translateX(-50%);
+}
+
+#preview-card .preview-body {
+  margin-right: 28px; /* room for the close button */
+}
+
+#preview-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: #8b92a5;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#preview-go {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: #e6e8ee;
+  border: 0;
+  border-radius: 6px;
+  color: #0b0d12;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* ---- Phones ----
+   The breakpoint matches PHONE_MAX_PX in constants.ts. Only the clustered view is adapted so far: the info panel
+   becomes a pop-up behind an (i) button, the timeline header wraps onto two short rows, and a paper's details
+   slide up from the bottom (collapsible to just the title) so the map above stays tappable. */
+
+/* Phone-only controls */
+#hud-toggle,
+#hud-close,
+#details-collapse {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  /* -- Info panel: hidden until the (i) button opens it -- */
+  #hud-toggle {
+    display: block;
+    position: fixed;
+    top: 14px;
+    left: 8px;
+    z-index: 10;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    background: rgba(15, 18, 26, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 50%;
+    color: #e6e8ee;
+    font: italic 600 17px Georgia, serif;
+    cursor: pointer;
+  }
+
+  #hud.collapsible {
+    display: none;
+  }
+
+  #hud.collapsible.open {
+    display: block;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    z-index: 20; /* above the view switch */
+    max-width: none;
+    max-height: calc(100% - 16px);
+    box-sizing: border-box;
+    overflow-y: auto;
+    background: rgba(15, 18, 26, 0.96);
+    pointer-events: auto;
+  }
+
+  #hud.collapsible h1 {
+    margin-right: 32px; /* room for the close button */
+  }
+
+  #hud-close,
+  #details-collapse {
+    display: block;
+    position: absolute;
+    top: 8px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    color: #8b92a5;
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  #hud-close {
+    right: 8px;
+  }
+
+  /* -- Timeline: date range on its own row, then the two buttons; no summary, a year label every 10 years -- */
+  #timeline {
+    bottom: 8px;
+    width: calc(100vw - 16px);
+    padding: 8px 12px 6px;
+  }
+
+  #tl-head {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 8px;
+  }
+
+  #tl-label {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  #tl-label .hint {
+    display: none;
+  }
+
+  #tl-track {
+    height: 36px;
+  }
+
+  #tl-ticks .minor {
+    display: none;
+  }
+
+  /* -- Paper details: a sheet at the bottom (its height matches SHEET_FRACTION in constants.ts) -- */
+  #details {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 15; /* over the timeline */
+    width: auto;
+    height: 45vh;
+    height: 45dvh; /* the visible height, without the phone browser's toolbars */
+    padding-top: 12px;
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+  }
+
+  #details h2 {
+    margin-right: 64px; /* room for the collapse and close buttons */
+  }
+
+  #details-collapse {
+    right: 42px;
+    font-size: 18px;
+  }
+
+  #details.collapsed {
+    height: auto;
+    overflow: hidden;
+  }
+
+  #details.collapsed > :not(#details-title):not(button) {
+    display: none;
+  }
+
+  #details.collapsed #details-title {
+    display: -webkit-box;
+    margin-bottom: 0;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    cursor: pointer;
+  }
+
+  .float-tooltip-kap {
+    max-width: 70vw !important;
+  }
 }
