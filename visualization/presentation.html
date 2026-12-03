@@ -206,6 +206,26 @@ dl.method dd { margin: 0; color: var(--ink-2); max-width: 75ch; }
         <div class="table-wrap"><table id="t-down"></table></div>
       </div>
     </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>The same clusters by simple paper count</h3>
+        <p id="count-desc"></p>
+      </div>
+      <div class="table-wrap"><table id="t-count"></table></div>
+      <p class="note" id="count-note"></p>
+    </div>
+
+    <div class="grid2">
+      <div class="panel">
+        <h3>Largest gains in papers per year</h3>
+        <div class="table-wrap"><table id="t-gain"></table></div>
+      </div>
+      <div class="panel">
+        <h3>Largest losses in papers per year</h3>
+        <div class="table-wrap"><table id="t-loss"></table></div>
+      </div>
+    </div>
   </section>
 
   <section id="efficiency">
@@ -396,6 +416,7 @@ dl.method dd { margin: 0; color: var(--ink-2); max-width: 75ch; }
     drawFields(dyn);
     drawGrowth(dyn, M);
     growthTables(dyn);
+    if (D.dynamics_by_count) countView(D.dynamics_by_count);
     effBars(g);
     drawEff(eff);
     effTables(eff);
@@ -505,6 +526,22 @@ dl.method dd { margin: 0; color: var(--ink-2); max-width: 75ch; }
     const C = dyn.clusters;
     $("t-up").innerHTML = head + C.slice(0, 10).map(row).join("");
     $("t-down").innerHTML = head + C.slice(-10).reverse().map(row).join("");
+  }
+
+  // 01c. Growth by raw paper count, next to share, over complete years only
+  function countView(k) {
+    const [a, b] = k.years;
+    const n = Object.values(k.by_count).reduce((s, v) => s + v, 0);
+    const cell = (o, s) => `<td class="r num">${fmt.format(o[s] || 0)} (${pct((o[s] || 0) / n, 1)})</td>`;
+    $("count-desc").textContent = `Complete years only, ${a}–${b}, with the same ±10% per year cutoffs. arXiv as a whole grew about ${pct(k.arxiv_growth)} per year, so a cluster can add papers and still lose share.`;
+    $("t-count").innerHTML = `<tr><th>Status, ${a}–${b}</th><th class="r">By paper count</th><th class="r">By share of arXiv</th></tr>` +
+      ["expanding", "stable", "contracting"].map((s) => `<tr><td><span class="pill ${s}">${s}</span></td>${cell(k.by_count, s)}${cell(k.by_share, s)}</tr>`).join("");
+    const sp = k.share_contracting_split;
+    $("count-note").textContent = `Of the ${fmt.format(k.by_share.contracting)} clusters contracting by share, ${fmt.format(sp.contracting || 0)} are also contracting by paper count and ${fmt.format(sp.stable || 0)} are stable. These counts differ from the headline above, which uses shares over the five years ending in the partial year ${b + 1}.`;
+    const head = `<tr><th>Cluster</th><th class="r">${a}</th><th class="r">${b}</th><th class="r">Change</th></tr>`;
+    const row = (c) => `<tr><td class="t">${esc(c.title)}<div class="sub">${esc(c.id)}</div></td><td class="r num">${fmt.format(c.first)}</td><td class="r num">${fmt.format(c.last)}</td><td class="r num">${c.change >= 0 ? "+" : "−"}${fmt.format(Math.abs(c.change))}</td></tr>`;
+    $("t-gain").innerHTML = head + k.gains.map(row).join("");
+    $("t-loss").innerHTML = head + k.losses.map(row).join("");
   }
 
   // ---------------------------------------------------------------------------

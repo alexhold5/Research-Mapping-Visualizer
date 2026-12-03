@@ -143,6 +143,36 @@ def cluster_dynamics(df, min_year):
     return clusters, {"years": [int(y) for y in years], "year_totals": [int(t) for t in year_totals],
                       "archives": archives, "n_recent": int(recent.sum())}
 
+def count_dynamics(dyn, years, year_totals, top_n=8):
+    """
+    The same clusters classified by raw paper count next to share of all papers.
+    Uses the last WINDOW complete years: the final year in the data is partial, which
+    does not matter for shares but would understate counts.
+    """
+    years = np.array(years)
+    totals = np.array(year_totals, dtype=float)
+    m = (years >= years[-1] - WINDOW) & (years < years[-1])
+    yrs, tot = years[m], totals[m]
+    counts = np.array(dyn["counts"].tolist(), dtype=float)[:, m]
+
+    by_count = [growth_rate(c, yrs, WINDOW, np.ones(WINDOW)) for c in counts]
+    by_share = [growth_rate(c / tot, yrs, WINDOW, 1.0 / tot) for c in counts]
+    d = pd.DataFrame({"id": dyn["id"], "title": dyn["title"], "size": dyn["size"],
+                      "count_rate": by_count, "count_status": [classify(r) for r in by_count],
+                      "share_status": [classify(r) for r in by_share],
+                      "first": counts[:, 0].astype(int), "last": counts[:, -1].astype(int)})
+    d["change"] = d["last"] - d["first"]
+    cols = ["id", "title", "first", "last", "change", "count_rate"]
+    rows = lambda x: json.loads(x[cols].round(4).to_json(orient="records"))
+    return {"years": [int(yrs[0]), int(yrs[-1])],
+            "arxiv_growth": round(growth_rate(tot, yrs, WINDOW, np.ones(WINDOW)), 4),
+            "by_count": d["count_status"].value_counts().to_dict(),
+            "by_share": d["share_status"].value_counts().to_dict(),
+            "share_contracting_split": d.loc[d["share_status"] == "contracting", "count_status"].value_counts().to_dict(),
+            "gains": rows(d.sort_values("change", ascending=False).head(top_n)),
+            "losses": rows(d.sort_values("change").head(top_n))}
+
+
 # -----------------------------------------------------------------------------
 # 2. Influence efficiency
 # -----------------------------------------------------------------------------
@@ -346,6 +376,7 @@ def main():
         "dynamics": {**dyn_meta,
                      "status_counts": dyn["status"].value_counts().to_dict(),
                      "clusters": json.loads(dyn_sorted.to_json(orient="records"))},
+        "dynamics_by_count": count_dynamics(dyn, dyn_meta["years"], dyn_meta["year_totals"]),
         "efficiency": {"groups": eff_groups, "clusters": json.loads(eff.round(4).to_json(orient="records"))},
         "boundary": {**b_meta, "papers": breakthroughs, "scatter": scatter},
     }
