@@ -10,21 +10,8 @@ const ARRAY_TYPES = {
   uint8: Uint8Array,
 } as const;
 
-/**
- * The loaded data, kept for the whole visit: points.bin is ~58 MB, so coming back to the global view from the
- * Clustered View must not download and read it again. A failed load is forgotten so the next visit retries.
- */
-let cached: Promise<PointData> | null = null;
-export function loadPoints(): Promise<PointData> {
-  cached ??= fetchPoints().catch((err) => {
-    cached = null;
-    throw err;
-  });
-  return cached;
-}
-
 /** meta.json + points.bin: one dot per paper. Each column of points.bin becomes a typed array (no copying). */
-async function fetchPoints(): Promise<PointData> {
+export async function loadPoints(): Promise<PointData> {
   const started = performance.now();
   const meta = await fetchJson<PointsMeta>(`${DATA_URL}meta.json`);
   const res = await fetch(`${DATA_URL}points.bin`);

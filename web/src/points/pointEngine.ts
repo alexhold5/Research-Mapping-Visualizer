@@ -128,19 +128,7 @@ export interface HoverInfo {
   touch?: boolean;
 }
 
-/** Where the user was looking, saved when the global view closes so coming back to it returns there. */
-export interface PointView {
-  position: [number, number, number];
-  target: [number, number, number];
-  zoom: number;
-  timeAxis: boolean;
-  /** Indexes into meta.categories hidden by the field filter. */
-  hidden: number[];
-}
-
 export interface PointEngineOptions {
-  /** Start at this view instead of the whole map (see getView). */
-  initialView?: PointView | null;
   /**
    * Open a cluster in the Clustered View: called on a click on a clustered dot, or on touch screens on a second tap on
    * a dot of the cluster the first tap showed (the first tap only shows the tooltip, as there is no hover).
@@ -833,30 +821,6 @@ export function createPointEngine(container: HTMLElement, data: PointData, optio
     requestRender();
   }
 
-  /** The current view, to hand back as options.initialView when the global view is opened again. */
-  function getView(): PointView {
-    const p = camera.position;
-    const t = controls.target;
-    return { position: [p.x, p.y, p.z], target: [t.x, t.y, t.z], zoom: camera.zoom, timeAxis: zTarget > 0, hidden: [...hiddenCategories] };
-  }
-
-  function restoreView(view: PointView) {
-    if (view.hidden.length) setHiddenCategories(new Set(view.hidden));
-    if (view.timeAxis) {
-      setTimeAxis(true); // the controls' 3D settings (spin instead of pan, fixed tilt)...
-      zNow = zAnimFrom = 1; // ...with the landscape already raised, not rising again
-      setZUniform(1);
-    }
-    camera.position.set(...view.position);
-    controls.target.set(...view.target);
-    camera.zoom = view.zoom;
-    camera.updateProjectionMatrix();
-    controls.update();
-    updateProjection();
-    requestRender();
-  }
-  if (options.initialView) restoreView(options.initialView);
-
   function destroy() {
     destroyed = true;
     if (frame) cancelAnimationFrame(frame);
@@ -929,7 +893,6 @@ export function createPointEngine(container: HTMLElement, data: PointData, optio
       return drawCount;
     },
     resetView,
-    getView,
     destroy,
   };
 }
