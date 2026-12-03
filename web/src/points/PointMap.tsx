@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { stripPrefix } from './util';
+import { AxisIndicator } from './AxisIndicator';
+import { CategoryTree } from './CategoryTree';
 import { loadPoints } from './data';
 import { createPointEngine } from './pointEngine';
 import type { PointEngine } from './pointEngine';
@@ -59,6 +61,8 @@ function PointScene({ data }: { data: PointData }) {
       {engine && (
         <>
           <PointHud engine={engine} />
+          <CategoryTree engine={engine} />
+          <AxisIndicator engine={engine} />
           <HoverTip engine={engine} />
         </>
       )}
@@ -84,14 +88,15 @@ function PointHud({ engine }: { engine: PointEngine }) {
       </p>
       <p className="hint">
         Drawing <b>{engine.drawn.toLocaleString()}</b> of {meta.count.toLocaleString()} dots (
-        {Math.round((100 * engine.drawn) / meta.count)}%): the most influential papers plus an even sample of the
-        rest. Zoom in for more.
+        {Math.round((100 * engine.drawn) / meta.count)}%). Dense and sparse parts of the map are thinned to the
+        same on-screen spacing, keeping the most influential paper in each patch, so nothing clogs. Zoom in for
+        more, out for fewer.
       </p>
       <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
         <input type="checkbox" checked={engine.timeAxis} onChange={(e) => engine.setTimeAxis(e.target.checked)} />
         <span>
           Time axis: lift papers by submission year ({meta.yearMin}–{meta.yearMax})
-          {engine.timeAxis && <>; <b>right-drag to tilt</b></>}
+          {engine.timeAxis && <>; <b>drag to spin</b></>}
         </span>
       </label>
       <p className="hint">

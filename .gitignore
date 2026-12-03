@@ -25,3 +25,9 @@ ML_scripts/3.23M_dir/__pycache__
 
 #pycache__
 __pycache__/
+
+# Local copies of the big inputs (regenerate or fetch from Drive; never commit)
+/enriched_arXiv_scientific_dataset.csv
+/enriched_arXiv_scientific_dataset_with_influence.csv
+/enriched_arXiv_scientific_full_dataset.csv
+/influence_full.csv
