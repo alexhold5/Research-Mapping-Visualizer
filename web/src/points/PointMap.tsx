@@ -12,7 +12,7 @@ type LoadState = { status: 'loading' } | { status: 'ready'; data: PointData } | 
 const usePointEngine = (engine: PointEngine) => useSyncExternalStore(engine.subscribe, engine.getVersion);
 
 /** The global view: every paper as a dot, for seeing how arXiv clusters. Data comes from export_points.py. */
-export function PointMap() {
+export function PointMap({ onOpenCluster }: { onOpenCluster?: (clusterId: number) => void }) {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
 
   useEffect(() => {
@@ -28,7 +28,7 @@ export function PointMap() {
     };
   }, []);
 
-  if (state.status === 'ready') return <PointScene data={state.data} />;
+  if (state.status === 'ready') return <PointScene data={state.data} onOpenCluster={onOpenCluster} />;
   return (
     <div id="hud" className="loading">
       <h1>Research Map · global view</h1>
@@ -41,12 +41,15 @@ export function PointMap() {
   );
 }
 
-function PointScene({ data }: { data: PointData }) {
+function PointScene({ data, onOpenCluster }: { data: PointData; onOpenCluster?: (clusterId: number) => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [engine, setEngine] = useState<PointEngine | null>(null);
+  // The engine is built once per dataset; it calls the latest callback through this ref.
+  const openRef = useRef(onOpenCluster);
+  openRef.current = onOpenCluster;
 
   useEffect(() => {
-    const e = createPointEngine(containerRef.current!, data);
+    const e = createPointEngine(containerRef.current!, data, { onOpenCluster: (id) => openRef.current?.(id) });
     setEngine(e);
     if (import.meta.env.DEV) (window as unknown as { pointEngine: typeof e }).pointEngine = e; // for debugging in the console
     return () => {
@@ -92,7 +95,7 @@ function PointHud({ engine }: { engine: PointEngine }) {
       </p>
       <p className="hint">
         Every paper is a dot, coloured by {engine.colorByField ? 'its arXiv group' : 'its cluster'}; grey haze = unclustered. Hover or tap a dot to see its
-        cluster. To find individual papers, switch to the Clustered View.
+        cluster; click it (or tap it again) to open that cluster in the Clustered View, where you can see its papers.
       </p>
       <p className="hint">
         Drawing <b>{engine.drawn.toLocaleString()}</b> of {meta.count.toLocaleString()} dots (
@@ -145,6 +148,11 @@ function HoverTip({ engine }: { engine: PointEngine }) {
         {engine.fieldOf(h.index)}
         {year > 0 && ` · ${year}`}
       </div>
+      {c && (
+        <div style={{ color: '#8b92a5', marginTop: 2 }}>
+          {h.touch ? 'Tap again to open this cluster' : 'Click to open this cluster'} in the Clustered View
+        </div>
+      )}
     </div>
   );
 }

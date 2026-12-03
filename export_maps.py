@@ -11,6 +11,8 @@ Clicking a bubble, or a node standing for a category or cluster, opens that map 
 
 Files (all compact JSON):
   maps/index.json                    every map: id, title, level, parent
+  maps/cluster_maps.json             {cluster id: id of the map whose bubble it is}, so the global view (which knows
+                                     each paper's cluster_label) can open a paper's cluster in its map
   maps/<map>/overview.json           "slim": 1, meta, years, timeline, fields, bubbles, links
         links: [bubble, bubble, citations between them] over ALL papers of the two bubbles, each bubble's strongest few
                (empty unless --bubble-links: the website draws the papers' own citations instead)
@@ -408,11 +410,32 @@ class Exporter:
         dump(os.path.join(out_dir, "index.json"), [
             {k: m["overview"]["meta"][k] for k in ("mapId", "title", "level", "parent")} for m in self.maps.values()
         ])
+        write_cluster_index(out_dir)
         mb = 1e6
         total = sum(sizes.values())
         print(f"Wrote {len(self.maps)} maps to {out_dir}/: {total / mb:.1f} MB "
               f"(overviews {sizes['overview'] / mb:.1f} MB, paper files {sizes['papers'] / mb:.1f} MB, "
               f"category/cluster node files {sizes['opens'] / mb:.1f} MB)")
+
+
+def write_cluster_index(out_dir):
+    """
+    Write maps/cluster_maps.json: {cluster id: map id} for every bubble that is a cluster (zooming into it shows papers).
+    Read back from the overview files just written, so it can be rebuilt without redoing the export (--cluster-index).
+    """
+    index = {}
+    for name in sorted(os.listdir(out_dir)):
+        path = os.path.join(out_dir, name, "overview.json")
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            overview = json.load(f)
+        for b in overview["bubbles"]:
+            if b.get("inner") == "papers":
+                index[str(b["id"])] = name
+    with open(os.path.join(out_dir, "cluster_maps.json"), "w", encoding="utf-8") as f:
+        json.dump(index, f, separators=(",", ":"))
+    print(f"Wrote cluster_maps.json: {len(index):,} clusters")
 
 
 def main():
@@ -421,8 +444,13 @@ def main():
     parser.add_argument("--out", default=OUT_DIR)
     parser.add_argument("--bubble-links", action="store_true",
                         help="also write citation counts between bubbles into each overview (needs ~280 MB and ~80 s more)")
+    parser.add_argument("--cluster-index", action="store_true",
+                        help="only rebuild maps/cluster_maps.json from the maps already exported (no CSV needed)")
     args = parser.parse_args()
     started = time.time()
+    if args.cluster_index:
+        write_cluster_index(args.out)
+        return
 
     df, has_influence = load(args.csv)
     exporter = Exporter(df, has_influence)

@@ -124,9 +124,19 @@ export interface HoverInfo {
   screenY: number;
   /** undefined while the title shard loads. */
   title?: string;
+  /** Picked by a tap rather than the mouse: the tooltip then says to tap again to open the cluster. */
+  touch?: boolean;
 }
 
-export function createPointEngine(container: HTMLElement, data: PointData) {
+export interface PointEngineOptions {
+  /**
+   * Open a cluster in the Clustered View: called on a click on a clustered dot, or on touch screens on a second tap on
+   * a dot of the cluster the first tap showed (the first tap only shows the tooltip, as there is no hover).
+   */
+  onOpenCluster?: (clusterId: number) => void;
+}
+
+export function createPointEngine(container: HTMLElement, data: PointData, options: PointEngineOptions = {}) {
   const { meta, x, y, influence, cluster } = data;
   const n = meta.count;
   const grid = createGrid(x, y);
@@ -605,7 +615,9 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     return best;
   };
 
-  const setHover = (i: number, sx: number, sy: number) => {
+  const setHover = (i: number, sx: number, sy: number, touch = false) => {
+    // A clustered dot can be clicked open (unclustered noise has nowhere to go).
+    container.style.cursor = i !== -1 && !touch && cluster[i] !== -1 && options.onOpenCluster ? 'pointer' : '';
     if (i === -1) {
       if (hovered) {
         hovered = null;
@@ -615,11 +627,11 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
       return;
     }
     if (hovered?.index === i) {
-      hovered = { ...hovered, screenX: sx, screenY: sy };
+      hovered = { ...hovered, screenX: sx, screenY: sy, touch };
       emit();
       return;
     }
-    hovered = { index: i, screenX: sx, screenY: sy };
+    hovered = { index: i, screenX: sx, screenY: sy, touch };
     emit();
     requestRender();
   };
@@ -633,7 +645,12 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   const isTouch = (e: PointerEvent) => e.pointerType !== 'mouse';
   const hoverAt = (e: PointerEvent, reachPx?: number) => {
     const rect = renderer.domElement.getBoundingClientRect();
-    setHover(pick(e.clientX, e.clientY, reachPx), e.clientX - rect.left, e.clientY - rect.top);
+    setHover(pick(e.clientX, e.clientY, reachPx), e.clientX - rect.left, e.clientY - rect.top, isTouch(e));
+  };
+  /** Open the hovered dot's cluster in the Clustered View, if it has one. */
+  const openHovered = () => {
+    const c = hovered ? cluster[hovered.index] : -1;
+    if (c !== -1 && options.onOpenCluster) options.onOpenCluster(c);
   };
   const movedPast = (e: PointerEvent, slop: number) => Math.hypot(e.clientX - pressX, e.clientY - pressY) > slop;
 
@@ -660,7 +677,15 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
   };
   const onUp = (e: PointerEvent) => {
     down.delete(e.pointerId);
-    if (tapping && !movedPast(e, TAP_SLOP_PX)) hoverAt(e, TAP_PICK_PX); // tapping empty space dismisses it
+    if (tapping && !movedPast(e, TAP_SLOP_PX)) {
+      // The first tap shows which cluster a dot is in; tapping a dot of that same cluster again opens it.
+      const shownCluster = hovered ? cluster[hovered.index] : -1;
+      hoverAt(e, TAP_PICK_PX); // tapping empty space dismisses it
+      if (hovered && shownCluster !== -1 && cluster[hovered.index] === shownCluster) openHovered();
+    } else if (!isTouch(e) && e.button === 0 && !movedPast(e, CLICK_SLOP_PX)) {
+      hoverAt(e); // a click (not a drag): open the dot under the mouse
+      openHovered();
+    }
     tapping = false;
   };
   const onCancel = (e: PointerEvent) => {
