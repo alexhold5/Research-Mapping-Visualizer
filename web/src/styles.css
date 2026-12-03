@@ -875,6 +875,7 @@ html, body {
 .cat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .linklike { background: none; border: 0; padding: 0; font: inherit; color: #5fb4ff; cursor: pointer; }
 .linklike:hover { text-decoration: underline; }
+.linklike:disabled { color: #8b92a5; cursor: default; text-decoration: none; }
 
 /* ---- Time-axis year labels and the spin dial ---- */
 #axis-labels { position: fixed; inset: 0; pointer-events: none; transition: opacity 0.2s; }
@@ -910,3 +911,60 @@ html, body {
   cursor: pointer;
 }
 #spin-dial button:hover { color: #fff; border-color: rgba(255, 255, 255, 0.3); }
+
+/* ---- Global view on phones: the filter tree is a bottom sheet behind its own button ---- */
+#filters-toggle,
+#filters-close {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  #filters-toggle {
+    display: block;
+    position: fixed;
+    left: 8px;
+    bottom: 16px;
+    padding: 9px 14px;
+    background: rgba(15, 18, 26, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 999px;
+    color: #e6e8ee;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  #filters {
+    display: none;
+  }
+
+  /* Only part of the screen, so the map stays in sight while categories are switched on and off. */
+  #filters.open {
+    display: flex;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 15;
+    width: auto;
+    height: 45vh;
+    height: 45dvh;
+    border-radius: 12px 12px 0 0;
+  }
+
+  #filters-close {
+    display: block;
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: #8b92a5;
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+  }
+}

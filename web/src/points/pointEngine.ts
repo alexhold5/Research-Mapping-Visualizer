@@ -744,7 +744,11 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     // never the height you are looking from.
     controls.enablePan = !on;
     controls.mouseButtons.LEFT = on ? MOUSE.ROTATE : MOUSE.PAN;
+    // The camera has to move with the target: moving the target alone would turn any earlier pan
+    // into a change of viewing direction, and the 3D view would open already spun.
+    camera.position.sub(controls.target);
     controls.target.set(0, 0, on ? Z_SPAN * 0.5 : 0);
+    camera.position.add(controls.target);
     controls.minPolarAngle = on ? DEFAULT_TILT : 0;
     controls.maxPolarAngle = on ? DEFAULT_TILT : 1.35;
     // Height is invisible from straight overhead, so switching the axis on has to tilt the

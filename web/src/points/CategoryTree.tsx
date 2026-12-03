@@ -17,6 +17,7 @@ export function CategoryTree({ engine }: { engine: PointEngine }) {
   const hidden = engine.hiddenCategories;
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [query, setQuery] = useState('');
+  const [showing, setShowing] = useState(false); // phones only: whether the filter sheet is up
 
   // Categories grouped under their field, biggest field first, each group biggest-first.
   const groups = useMemo(() => {
@@ -68,19 +69,32 @@ export function CategoryTree({ engine }: { engine: PointEngine }) {
   const total = engine.data.meta.count;
 
   return (
-    <div id="filters">
+    <>
+    <button id="filters-toggle" type="button" aria-expanded={showing} onClick={() => setShowing(!showing)}>
+      Filter fields{hidden.size > 0 && ' •'}
+    </button>
+    <div id="filters" className={showing ? 'open' : undefined}>
+      <button id="filters-close" type="button" aria-label="Close filters" onClick={() => setShowing(false)}>
+        ×
+      </button>
       <div className="filters-head">
         <h2>Filter by arXiv field</h2>
         <p>
           {shown.toLocaleString()} of {total.toLocaleString()} papers
-          {hidden.size > 0 && (
-            <>
-              {' · '}
-              <button type="button" className="linklike" onClick={() => apply(new Set())}>
-                show all
-              </button>
-            </>
-          )}
+        </p>
+        <p>
+          <button type="button" className="linklike" disabled={hidden.size === 0} onClick={() => apply(new Set())}>
+            Enable all
+          </button>
+          {' · '}
+          <button
+            type="button"
+            className="linklike"
+            disabled={hidden.size === categories.length}
+            onClick={() => apply(new Set(categories.map((_, i) => i)))}
+          >
+            Disable all
+          </button>
         </p>
         <input
           type="search"
@@ -150,5 +164,6 @@ export function CategoryTree({ engine }: { engine: PointEngine }) {
         })}
       </div>
     </div>
+    </>
   );
 }

@@ -74,9 +74,17 @@ function PointHud({ engine }: { engine: PointEngine }) {
   usePointEngine(engine);
   const { meta } = engine.data;
   const noiseShare = Math.round((100 * meta.noisePapers) / meta.count);
+  const [open, setOpen] = useState(false); // phones only: whether the pop-up is showing
 
   return (
-    <div id="hud" style={{ pointerEvents: 'auto' }}>
+    <>
+    <button id="hud-toggle" type="button" aria-label="Map info" aria-expanded={open} onClick={() => setOpen(!open)}>
+      i
+    </button>
+    <div id="hud" className={`collapsible${open ? ' open' : ''}`} style={{ pointerEvents: 'auto' }}>
+      <button id="hud-close" type="button" aria-label="Close" onClick={() => setOpen(false)}>
+        ×
+      </button>
       <h1>Research Map · global view</h1>
       <p id="stats">
         {meta.count.toLocaleString()} papers · {meta.clusters.length.toLocaleString()} clusters ·{' '}
@@ -105,6 +113,7 @@ function PointHud({ engine }: { engine: PointEngine }) {
         </a>
       </p>
     </div>
+    </>
   );
 }
 
