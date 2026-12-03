@@ -1,6 +1,6 @@
 import {
   BufferAttribute, BufferGeometry, Color, LineSegments, Mesh, MeshBasicMaterial,
-  Matrix4, MOUSE, OrthographicCamera, Points, RingGeometry, Scene, ShaderMaterial, Vector3, WebGLRenderer,
+  Matrix4, MOUSE, OrthographicCamera, Points, RingGeometry, Scene, ShaderMaterial, TOUCH, Vector3, WebGLRenderer,
 } from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { FIELD_COLORS, OTHER_COLOR } from './util';
@@ -25,6 +25,8 @@ const ZOOM_GROWTH = 0.6;    // dot size grows as zoom^ZOOM_GROWTH, so zooming in
 const INFLUENCE_SIZE = 2.5; // the most influential papers are up to (1 + this) times bigger
 const PICK_PX = 6;          // hover/click reach around the cursor, in CSS px
 const CLICK_SLOP_PX = 4;    // a press that moves further than this is a drag, not a click
+const TAP_PICK_PX = 18;     // a fingertip is far less precise than a cursor...
+const TAP_SLOP_PX = 10;     // ...and wobbles more while tapping
 const FIT_MARGIN = 1.05;
 // Past this many clusters, per-cluster hues stop being telling apart -- 8,490 clusters on the
 // full dataset would be confetti. Above it, dots take their arXiv field's colour instead, which
@@ -535,11 +537,11 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   };
 
-  const pick = (clientX: number, clientY: number): number => {
+  const pick = (clientX: number, clientY: number, minReachPx = PICK_PX): number => {
     const rect = renderer.domElement.getBoundingClientRect();
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
-    const reachPx = Math.max(PICK_PX, (dotPx() * (1 + INFLUENCE_SIZE)) / 2);
+    const reachPx = Math.max(minReachPx, (dotPx() * (1 + INFLUENCE_SIZE)) / 2);
 
     // Flat map: the grid is indexed on x/y and the cursor unprojects straight onto the plane,
     // so one spatial query answers it.
@@ -624,32 +626,56 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
 
   let moveQueued = false;
   let lastMove: PointerEvent | null = null;
-  let pressX = 0, pressY = 0, pressed = false;
+  let pressX = 0, pressY = 0;
+  const down = new Set<number>(); // ids of the pointers currently pressed
+  let tapping = false;            // a single finger is down and has not yet turned into a drag or pinch
+  /** Touch and pen have no hover: a tap shows the tooltip instead. */
+  const isTouch = (e: PointerEvent) => e.pointerType !== 'mouse';
+  const hoverAt = (e: PointerEvent, reachPx?: number) => {
+    const rect = renderer.domElement.getBoundingClientRect();
+    setHover(pick(e.clientX, e.clientY, reachPx), e.clientX - rect.left, e.clientY - rect.top);
+  };
+  const movedPast = (e: PointerEvent, slop: number) => Math.hypot(e.clientX - pressX, e.clientY - pressY) > slop;
+
   const onMove = (e: PointerEvent) => {
+    if (isTouch(e)) {
+      if (tapping && movedPast(e, TAP_SLOP_PX)) tapping = false;
+      return;
+    }
     lastMove = e;
     if (moveQueued) return;
     moveQueued = true;
     requestAnimationFrame(() => {
       moveQueued = false;
       if (!lastMove || destroyed) return;
-      if (pressed) return setHover(-1, 0, 0); // no tooltips while dragging
-      const rect = renderer.domElement.getBoundingClientRect();
-      setHover(pick(lastMove.clientX, lastMove.clientY), lastMove.clientX - rect.left, lastMove.clientY - rect.top);
+      if (down.size > 0) return setHover(-1, 0, 0); // no tooltips while dragging
+      hoverAt(lastMove);
     });
   };
   const onDown = (e: PointerEvent) => {
-    pressed = true;
+    down.add(e.pointerId);
+    tapping = isTouch(e) && down.size === 1;
     pressX = e.clientX;
     pressY = e.clientY;
   };
-  const onUp = () => {
-    pressed = false;
+  const onUp = (e: PointerEvent) => {
+    down.delete(e.pointerId);
+    if (tapping && !movedPast(e, TAP_SLOP_PX)) hoverAt(e, TAP_PICK_PX); // tapping empty space dismisses it
+    tapping = false;
   };
-  const onLeave = () => setHover(-1, 0, 0);
+  const onCancel = (e: PointerEvent) => {
+    down.delete(e.pointerId);
+    tapping = false;
+  };
+  // A finger "leaves" the canvas as soon as it lifts, which must not dismiss what the tap just showed.
+  const onLeave = (e: PointerEvent) => {
+    if (!isTouch(e)) setHover(-1, 0, 0);
+  };
   const canvas = renderer.domElement;
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onCancel);
   canvas.addEventListener('pointerleave', onLeave);
 
   const observer = new ResizeObserver(resize);
@@ -744,6 +770,8 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     // never the height you are looking from.
     controls.enablePan = !on;
     controls.mouseButtons.LEFT = on ? MOUSE.ROTATE : MOUSE.PAN;
+    controls.touches.ONE = on ? TOUCH.ROTATE : TOUCH.PAN; // the same for one finger
+    controls.zoomToCursor = !on; // zooming toward a pinch or the cursor would drag the map off its pin
     // The camera has to move with the target: moving the target alone would turn any earlier pan
     // into a change of viewing direction, and the 3D view would open already spun.
     camera.position.sub(controls.target);
@@ -775,6 +803,7 @@ export function createPointEngine(container: HTMLElement, data: PointData) {
     canvas.removeEventListener('pointermove', onMove);
     canvas.removeEventListener('pointerdown', onDown);
     canvas.removeEventListener('pointerup', onUp);
+    canvas.removeEventListener('pointercancel', onCancel);
     canvas.removeEventListener('pointerleave', onLeave);
       controls.dispose();
     geometry.dispose();

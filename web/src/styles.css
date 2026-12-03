@@ -919,6 +919,14 @@ html, body {
 }
 
 @media (max-width: 700px) {
+  /* The loading (or load error) message sits below the view switch instead of under it. */
+  #hud.loading {
+    top: 64px;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+  }
+
   #filters-toggle {
     display: block;
     position: fixed;

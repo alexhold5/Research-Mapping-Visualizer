@@ -30,7 +30,7 @@ export function PointMap() {
 
   if (state.status === 'ready') return <PointScene data={state.data} />;
   return (
-    <div id="hud">
+    <div id="hud" className="loading">
       <h1>Research Map · global view</h1>
       <p id="stats">
         {state.status === 'loading'
@@ -91,7 +91,7 @@ function PointHud({ engine }: { engine: PointEngine }) {
         {meta.noisePapers.toLocaleString()} unclustered ({noiseShare}%)
       </p>
       <p className="hint">
-        Every paper is a dot, coloured by {engine.colorByField ? 'its arXiv group' : 'its cluster'}; grey haze = unclustered. Hover a dot to see its
+        Every paper is a dot, coloured by {engine.colorByField ? 'its arXiv group' : 'its cluster'}; grey haze = unclustered. Hover or tap a dot to see its
         cluster. To find individual papers, switch to the Clustered View.
       </p>
       <p className="hint">
@@ -127,9 +127,10 @@ function HoverTip({ engine }: { engine: PointEngine }) {
     <div
       style={{
         position: 'fixed',
-        left: h.screenX + 14,
+        // Open toward the middle of the screen, so it isn't squeezed against the right edge of a phone.
+        ...(h.screenX > window.innerWidth / 2 ? { right: window.innerWidth - h.screenX + 14 } : { left: h.screenX + 14 }),
         top: h.screenY + 14,
-        maxWidth: 360,
+        maxWidth: 'min(360px, 60vw)',
         padding: '6px 9px',
         background: 'rgba(15, 18, 26, 0.92)',
         border: '1px solid rgba(255, 255, 255, 0.12)',
