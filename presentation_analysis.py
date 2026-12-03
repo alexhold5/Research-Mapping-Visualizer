@@ -39,6 +39,7 @@ EXPANDING_RATE = 0.10
 CONTRACTING_RATE = -0.10
 MIN_CITERS = 10            # in-corpus citers a paper needs to be scored in analysis 3
 NEIGHBORS = 50
+CITATION_MAX_YEAR = 2024   # newer papers have too few citations to normalize (2026 mean: 0.02 per paper)
 TOP_INFLUENCE = 0.98       # breakthrough candidates come from this citation percentile and up
 
 COLUMNS = ["id", "title", "categories", "primary_cat", "x_2d", "y_2d", "global_cluster_name", "cluster_title"]
@@ -148,7 +149,9 @@ def cluster_dynamics(df, min_year):
 def normalized_citations(df, cited):
     """
     In-corpus citation count per paper, divided by the mean for papers in the same
-    primary category and publication year (1.0 = typical for that field and year).
+    primary category and publication year (1.0 = average for that field and year).
+    Papers after CITATION_MAX_YEAR get NaN: their year means are so close to zero that
+    a single citation would score as hundreds of times average. Analyses 2 and 3 skip them.
     """
     df["citations"] = np.bincount(cited, minlength=len(df))
     grp = df.groupby(["primary_cat", "pub_year"])["citations"]
@@ -156,11 +159,12 @@ def normalized_citations(df, cited):
     df["norm_cites"] = (df["citations"] / mean.replace(0, np.nan)).fillna(0.0)
     q90 = grp.transform(lambda s: s.quantile(0.9))
     df["top10"] = (df["citations"] >= q90) & (df["citations"] > 0)
+    df.loc[df["pub_year"] > CITATION_MAX_YEAR, "norm_cites"] = np.nan
     return df
 
 
 def influence_efficiency(df, dyn):
-    c = df[~df["is_noise"]].assign(cited=lambda d: d["citations"] > 0)
+    c = df[~df["is_noise"] & df["norm_cites"].notna()].assign(cited=lambda d: d["citations"] > 0)
     g = c.groupby("global_cluster_name")
     eff = pd.DataFrame({
         "size": g.size(),
@@ -237,7 +241,7 @@ def boundary_papers(df, citing, cited, top_n=40):
     citer_cl_ent, citer_cl_n = grouped_entropy(cited[ok], cluster_codes[citing[ok]], n)
     citer_ar_ent, citer_ar_n = grouped_entropy(cited, archive_codes[citing], n)
 
-    cand = df[df["citations"] >= MIN_CITERS].copy()
+    cand = df[(df["citations"] >= MIN_CITERS) & df["norm_cites"].notna()].copy()
     pos = cand.index.to_numpy()
     cand["citer_entropy"] = citer_cl_ent[pos]
     cand["citer_clusters"] = citer_cl_n[pos]
@@ -258,7 +262,7 @@ def boundary_papers(df, citing, cited, top_n=40):
     cand["neighbor_entropy"] = neigh_ent
     cand["foreign_neighbor_frac"] = foreign
 
-    # Influence percentile is over all papers, so "top 2%" means the top 2% of the corpus.
+    # Influence percentile is over all papers through CITATION_MAX_YEAR.
     all_pct = df["norm_cites"].rank(pct=True)
     cand["influence_pct"] = all_pct.to_numpy()[pos]
     parts = []
@@ -336,7 +340,7 @@ def main():
             "cited_frac": round(float((df.citations > 0).mean()), 3),
             "ref_coverage": {k: round(float(v), 3) for k, v in ref_cov.items()},
             "window": WINDOW, "min_cluster_papers": MIN_CLUSTER_PAPERS, "expanding_rate": EXPANDING_RATE,
-            "contracting_rate": CONTRACTING_RATE, "last_year": int(df.pub_year.max()),
+            "contracting_rate": CONTRACTING_RATE, "last_year": int(df.pub_year.max()), "citation_max_year": CITATION_MAX_YEAR,
             "last_id_month": str(df["id"][df["id"].str.match(NEW_ID)].max()[:4]),
         },
         "dynamics": {**dyn_meta,
