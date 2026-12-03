@@ -4,7 +4,7 @@ import { AxisIndicator } from './AxisIndicator';
 import { CategoryTree } from './CategoryTree';
 import { loadPoints } from './data';
 import { createPointEngine } from './pointEngine';
-import type { PointEngine } from './pointEngine';
+import type { PointEngine, PointView } from './pointEngine';
 import type { PointData } from './types';
 
 type LoadState = { status: 'loading' } | { status: 'ready'; data: PointData } | { status: 'error'; message: string };
@@ -41,6 +41,12 @@ export function PointMap({ onOpenCluster }: { onOpenCluster?: (clusterId: number
   );
 }
 
+/**
+ * Where the user was in the global view when they last left it (by opening a cluster, the view switch, or the back
+ * button). Opening the global view again returns there. Lasts until the page is reloaded.
+ */
+let savedView: PointView | null = null;
+
 function PointScene({ data, onOpenCluster }: { data: PointData; onOpenCluster?: (clusterId: number) => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [engine, setEngine] = useState<PointEngine | null>(null);
@@ -49,10 +55,14 @@ function PointScene({ data, onOpenCluster }: { data: PointData; onOpenCluster?: 
   openRef.current = onOpenCluster;
 
   useEffect(() => {
-    const e = createPointEngine(containerRef.current!, data, { onOpenCluster: (id) => openRef.current?.(id) });
+    const e = createPointEngine(containerRef.current!, data, {
+      onOpenCluster: (id) => openRef.current?.(id),
+      initialView: savedView,
+    });
     setEngine(e);
     if (import.meta.env.DEV) (window as unknown as { pointEngine: typeof e }).pointEngine = e; // for debugging in the console
     return () => {
+      savedView = e.getView();
       e.destroy();
       setEngine(null);
     };
